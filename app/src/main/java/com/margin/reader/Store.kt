@@ -579,20 +579,20 @@ object Store {
 	/* ---------- notebooks ---------- */
 
 	/** A notebook: its own PDF in Margin's folder. [subject] notebooks take notes from several books. */
-	class Notebook(val id: String, var name: String, var subject: Boolean, var page: Int = 0, var folder: String = "", var path: String = "")
+	class Notebook(val id: String, var name: String, var subject: Boolean, var page: Int = 0, var folder: String = "", var path: String = "", var bookKey: String = "")
 
 	fun notebooks(ctx: Context): MutableList<Notebook> {
 		val out = ArrayList<Notebook>()
 		try {
 			val a = JSONArray(prefs(ctx).getString("notebooks", "[]"))
-			for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Notebook(o.getString("id"), o.getString("n"), o.optBoolean("s"), o.optInt("p"), o.optString("folder"), o.optString("path"))) }
+			for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Notebook(o.getString("id"), o.getString("n"), o.optBoolean("s"), o.optInt("p"), o.optString("folder"), o.optString("path"), o.optString("bookKey"))) }
 		} catch (_: Throwable) { }
 		return out
 	}
 
 	fun setNotebooks(ctx: Context, l: List<Notebook>) {
 		val a = JSONArray()
-		for (x in l) a.put(JSONObject().put("id", x.id).put("n", x.name).put("s", x.subject).put("p", x.page).put("folder", x.folder).put("path", x.path))
+		for (x in l) a.put(JSONObject().put("id", x.id).put("n", x.name).put("s", x.subject).put("p", x.page).put("folder", x.folder).put("path", x.path).put("bookKey", x.bookKey))
 		prefs(ctx).edit().putString("notebooks", a.toString()).apply()
 	}
 

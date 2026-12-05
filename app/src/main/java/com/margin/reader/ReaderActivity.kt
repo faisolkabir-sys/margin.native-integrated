@@ -15,6 +15,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.SpannableString
@@ -23,6 +24,7 @@ import android.text.TextUtils
 import android.text.style.BackgroundColorSpan
 import android.text.style.StyleSpan
 import android.view.Gravity
+import android.view.PixelCopy
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -105,6 +107,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		/** A change came while a save was running: save again when it ends. */
 		var saveAgain = false
 		var forceSaveAgain = false
+		var compactSaveAgain = false
 		val saveWaiters = ArrayList<(String?) -> Unit>()
 		var savedOnce = false
 		var saveProblemShown = false
@@ -927,30 +930,35 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		main.removeCallbacks(d.autosave)
 		val size = d.book?.size ?: -1L
 		if (d === noteDoc && notebookClosing) return
-		if (Store.autoSave(this) && size in 0..AUTOSAVE_LIMIT) { if (d.saving) d.saveAgain = true else main.postDelayed(d.autosave, 2500) }
+		val isNotebook = d === noteDoc
+		if ((isNotebook || Store.autoSave(this)) && (isNotebook || size in 0..AUTOSAVE_LIMIT)) {
+			if (d.saving) d.saveAgain = true else main.postDelayed(d.autosave, if (isNotebook) 1200L else 2500L)
+		}
 	}
 
 	/** A forced save is a worker-queue barrier: it follows edits already posted even if dirty is not
 	 * visible on the main thread yet. Requests arriving during an in-flight save share one next pass. */
-	private fun saveDoc(d: Doc, force: Boolean = false, done: ((String?) -> Unit)? = null) {
+	private fun saveDoc(d: Doc, force: Boolean = false, compact: Boolean = false, done: ((String?) -> Unit)? = null) {
 		val e = d.engine ?: run { done?.invoke("Document closed"); return }
 		main.removeCallbacks(d.autosave)
 		if (d.saving) {
 			d.saveAgain = true
 			d.forceSaveAgain = d.forceSaveAgain || force || done != null
+			d.compactSaveAgain = d.compactSaveAgain || compact
 			if (done != null) d.saveWaiters.add(done)
 			return
 		}
 		if (!force && !e.dirty) { done?.invoke(null); return }
 		d.saving = true
 		if (d === cur) updateSub()
-		e.save(false) { err ->
+		e.save(false, compact) { err ->
 			d.saving = false
 			if (d.engine !== e) return@save
 			val again = d.saveAgain || e.dirty
 			val forceAgain = d.forceSaveAgain
+			val compactAgain = d.compactSaveAgain || compact
 			val waiters = d.saveWaiters.toList()
-			d.saveAgain = false; d.forceSaveAgain = false; d.saveWaiters.clear()
+			d.saveAgain = false; d.forceSaveAgain = false; d.compactSaveAgain = false; d.saveWaiters.clear()
 			if (err != null && !d.saveProblemShown) {
 				d.saveProblemShown = true
 				if (d === noteDoc) { if (done == null && waiters.isEmpty()) toast("Notebook not saved: $err") } else saveProblem(d, err)
@@ -965,7 +973,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			if (d.engine !== e) { waiters.forEach { it("Document closed") }; return@save }
 			if (err != null) { waiters.forEach { it(err) }; return@save }
 			if (forceAgain || waiters.isNotEmpty()) {
-				saveDoc(d, force = true) { nextErr -> waiters.forEach { it(nextErr) } }
+				saveDoc(d, force = true, compact = compactAgain) { nextErr -> waiters.forEach { it(nextErr) } }
 			} else if (again) main.postDelayed(d.autosave, 800)
 		}
 	}
@@ -3870,6 +3878,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		box.addView(grid)
 		box.addView(Ui.line(c))
 		box.addView(Sheets.row(c, R.drawable.ic_star, "Bookmarks") { run { showBookmarks() } })
+		box.addView(Sheets.row(c, R.drawable.ic_image_w, "Debug screenshot · whole screen") { run { debugScreenshot() } })
 		if (d != null && d.engine != null) {
 			if (d.engine?.isPdf == true) box.addView(Sheets.row(c, R.drawable.ic_doc, "Save to this file now") {
 				run {
@@ -3898,6 +3907,39 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		box.addView(closes)
 		val sv = ScrollView(c).apply { addView(box) }
 		dlg = Sheets.bottom(this, "More", sv)
+	}
+
+	/** Saves a full-window screenshot for layout debugging. */
+	private fun debugScreenshot() {
+		main.postDelayed({
+			val w = window
+			val screen = window.decorView
+			val width = screen.width
+			val height = screen.height
+			if (width <= 0 || height <= 0) { toast("Screen is not ready"); return@postDelayed }
+			val bm = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+			if (Build.VERSION.SDK_INT >= 26) {
+				try {
+					PixelCopy.request(w, bm, { result ->
+						if (result == PixelCopy.SUCCESS) Images.saveToGallery(this, bm)
+						else {
+							val canvas = android.graphics.Canvas(bm)
+							screen.draw(canvas)
+							Images.saveToGallery(this, bm)
+						}
+						bm.recycle()
+					}, main)
+				} catch (_: Throwable) {
+					screen.draw(android.graphics.Canvas(bm))
+					Images.saveToGallery(this, bm)
+					bm.recycle()
+				}
+			} else {
+				screen.draw(android.graphics.Canvas(bm))
+				Images.saveToGallery(this, bm)
+				bm.recycle()
+			}
+		}, 250L)
 	}
 
 	/* ---------- Capture ---------- */
@@ -4197,36 +4239,65 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		} else chooseNotebook(b, then)
 	}
 
-	/** Which notebook this book's notes go to: one for the book, one for a subject, or one made before. */
+	/** Which notebook this book's notes go to. Existing notebooks are listed individually with rename actions. */
 	private fun chooseNotebook(b: Book, then: (() -> Unit)?) {
 		val c = this
-		val all = Store.notebooks(c).filter { Notebooks.file(c, it.id).exists() }
 		val bookName = Files.prettyName(b.name)
 		val subject = Shelf.subjectOf(b, Store.subjects(c)).let { if (it == Shelf.OTHER) "" else it }
-		val first = listOf("New notebook for this book", "New notebook for a subject" + (if (subject.isNotEmpty()) " ($subject)" else "") + "…")
-		val ordered = if (Store.subjectNotebooks(c)) first.reversed() else first
-		val items = (ordered + listOf("New book notebook in a subject folder…") + all.map { (if (it.subject) "Subject · " else "Book · ") + it.name }).toTypedArray()
-		fun use(nb: Store.Notebook) { Store.setNotebookFor(c, b.key, nb.id); showNotebook(nb, then) }
+		val stored = Store.notebooks(c)
+		val mapped = Store.notebookFor(c, b.key) ?: Store.notebookFor(c, b.name)
+		// Older versions only remembered the last selected notebook. Attach that record to this book
+		// so new notebooks can be numbered together without changing their stable IDs.
+		stored.filter { !it.subject && it.bookKey.isBlank() && it.name.equals(bookName, ignoreCase = true) }.forEach { it.bookKey = b.key; Store.putNotebook(c, it) }
+		stored.firstOrNull { it.id == mapped && it.bookKey.isBlank() }?.let { it.bookKey = b.key; Store.putNotebook(c, it) }
+		val all = Store.notebooks(c).filter { nb ->
+			try { val f = Notebooks.file(c, nb.id); f.isFile && f.length() > 0L } catch (_: Throwable) { false }
+		}.filter { it.bookKey == b.key || it.subject || it.bookKey.isBlank() }
+		val bookNbs = all.filter { !it.subject && (it.bookKey == b.key || it.id == mapped) }
+		val ordered = if (Store.subjectNotebooks(c)) listOf("New notebook for a subject…", "New notebook for this book") else listOf("New notebook for this book", "New notebook for a subject…")
+		fun use(nb: Store.Notebook) { if (!nb.subject) nb.bookKey = b.key; Store.putNotebook(c, nb); Store.setNotebookFor(c, b.key, nb.id); showNotebook(nb, then) }
 		fun make(name: String, subj: Boolean, folderName: String = if (subj) name else "") {
-			val nb = Store.Notebook(Notebooks.newId(), name.ifBlank { "Notebook" }, subj, folder = folderName)
+			val nb = Store.Notebook(Notebooks.newId(), name.ifBlank { "Notebook" }, subj, folder = folderName, bookKey = if (subj) "" else b.key)
 			Store.putNotebook(c, nb)
-			try { Notebooks.create(c, nb.id, Store.paper(c)) } catch (t: Throwable) { Store.setNotebooks(c,Store.notebooks(c).filter { it.id != nb.id }); toast("Could not make the notebook: " + (t.message ?: t)); return }
+			try { Notebooks.create(c, nb.id, Store.paper(c)) } catch (t: Throwable) { Store.setNotebooks(c, Store.notebooks(c).filter { it.id != nb.id }); toast("Could not make the notebook: " + (t.message ?: t)); return }
 			use(Store.notebooks(c).firstOrNull { it.id == nb.id } ?: nb)
 			if (!Notebooks.hasPublicFolder(c)) promptNotebookStorage()
 		}
-		AlertDialog.Builder(c, R.style.MarginDialog)
-			.setTitle("Notebook for “" + bookName.take(40) + "”")
-			.setItems(items) { _, i ->
-				val pick = if (i < 2) ordered[i] else null
-				when {
-					pick == first[0] -> make(bookName, false)
-					pick == first[1] -> askText("Subject notebook", "Name, e.g. Surgery", subject) { make(it, true) }
-					i == 2 -> askText("Subject folder", "Name, e.g. ENT", subject) { make(bookName, false, it) }
-					else -> use(all[i - 3])
-				}
+		val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 18f), Ui.dp(c, 8f), Ui.dp(c, 18f), Ui.dp(c, 8f)) }
+		var chooser: AlertDialog? = null
+		fun action(label: String, click: () -> Unit) {
+			body.addView(Ui.text(c, label, 14.5f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
+				gravity = Gravity.CENTER_VERTICAL; minHeight = Ui.dp(c, 46f); setPadding(Ui.dp(c, 10f), 0, Ui.dp(c, 10f), 0)
+				background = Ui.ripple(null, Ui.dpf(c, 8f)); isClickable = true; setOnClickListener { chooser?.dismiss(); click() }
+			}, Ui.lp(Ui.MATCH, Ui.WRAP))
+		}
+		ordered.forEach { label -> action("＋  $label") {
+			if (label.contains("subject")) askText("Subject notebook", "Name, e.g. Surgery", subject) { make(it, true) }
+			else make(bookName, false)
+		} }
+		action("＋  New book notebook in a subject folder…") { askText("Subject folder", "Name, e.g. ENT", subject) { make(bookName, false, it) } }
+		if (all.isNotEmpty()) body.addView(Ui.text(c, "EXISTING NOTEBOOKS", 10f, Ui.MUTED, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 10f), Ui.dp(c, 12f), 0, Ui.dp(c, 5f)) })
+		val sameBookCount = bookNbs.size
+		all.forEach { nb ->
+			val index = bookNbs.indexOfFirst { it.id == nb.id }
+			val label = when {
+				nb.subject -> "Subject · ${nb.name}"
+				nb.bookKey == b.key && sameBookCount > 1 -> "notebook${index + 1}"
+				nb.bookKey == b.key -> "notebook1"
+				else -> nb.name
 			}
-			.setNegativeButton("Cancel", null)
-			.show()
+			val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+			row.addView(Ui.text(c, label, 14.5f, Ui.INK).apply {
+				gravity = Gravity.CENTER_VERTICAL; setPadding(Ui.dp(c, 10f), 0, 0, 0); minHeight = Ui.dp(c, 46f)
+				background = Ui.ripple(null, Ui.dpf(c, 8f)); isClickable = true; setOnClickListener { chooser?.dismiss(); use(nb) }
+			}, LinearLayout.LayoutParams(0, Ui.dp(c, 46f), 1f))
+			row.addView(Ui.icon(c, R.drawable.ic_edit_w, Ui.MUTED, 36f) { chooser?.dismiss(); askText("Rename notebook", "Name", nb.name) { renameNotebook(nb, it) } }, Ui.lp(Ui.dp(c, 36f), Ui.dp(c, 36f)))
+			body.addView(row, Ui.lp(Ui.MATCH, Ui.WRAP))
+		}
+		val scroll = ScrollView(c).apply { isFillViewport = true; addView(body) }
+		chooser = AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Notebook for “${bookName.take(40)}”")
+			.setView(scroll).setNegativeButton("Cancel", null).create()
+		chooser?.show()
 	}
 
 	/** Ask once where the shared, user-visible notebook copies should live. */
@@ -4329,7 +4400,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (e == null || !d.opened) { finishClose(); return }
 		notebookClosing = true
 		// A normal-priority save runs after already queued text edits, even before dirty reaches UI.
-		saveDoc(d, force = true) { err ->
+		saveDoc(d, force = true, compact = true) { err ->
 			if (err != null) {
 				notebookClosing = false
 				e.log("notebook save failed: $err"); toast("Notebook not closed: $err"); showNotebookPane()
@@ -4750,7 +4821,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	override fun onDestroy() {
 		closePopup()
 		main.removeCallbacksAndMessages(null)
-		noteDoc?.let { d -> d.engine?.let { e -> if (d.opened) e.save(false) { e.close() } else e.close() } }
+		noteDoc?.let { d -> d.engine?.let { e -> if (d.opened) e.save(false, true) { e.close() } else e.close() } }
 		noteDoc?.engine = null
 		notePages.release()
 		mainPages.release()

@@ -2,6 +2,7 @@ package com.margin.reader
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.RectF
 import android.net.Uri
@@ -29,6 +30,7 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
 import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.atomic.AtomicLong
 
@@ -1021,6 +1023,29 @@ class PdfEngine(private val ctx: Context) {
 
 	private val PICS = "MgnPics"
 
+	/** Downsample oversized JPEGs before embedding them in a notebook/PDF annotation. */
+	private fun optimizeJpeg(bytes: ByteArray): ByteArray {
+		if (bytes.size < 350 * 1024) return bytes
+		return try {
+			val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+			BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+			val longest = maxOf(bounds.outWidth, bounds.outHeight)
+			if (longest <= 1600 || bounds.outWidth <= 0 || bounds.outHeight <= 0) return bytes
+			var sample = 1
+			while (longest / (sample * 2) >= 1600) sample *= 2
+			val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return bytes
+			val scaled = if (maxOf(decoded.width, decoded.height) > 1600) {
+				val scale = 1600f / maxOf(decoded.width, decoded.height)
+				Bitmap.createScaledBitmap(decoded, maxOf(1, (decoded.width * scale).toInt()), maxOf(1, (decoded.height * scale).toInt()), true).also { if (it !== decoded) decoded.recycle() }
+			} else decoded
+			val out = ByteArrayOutputStream()
+			scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+			scaled.recycle()
+			val result = out.toByteArray()
+			if (result.isNotEmpty() && result.size < bytes.size) result else bytes
+		} catch (_: Throwable) { bytes }
+	}
+
 	private fun addPics(a: PDFAnnotation, pics: List<ByteArray>) {
 		if (pics.isEmpty()) return
 		val p = pdf ?: return
@@ -1028,7 +1053,8 @@ class PdfEngine(private val ctx: Context) {
 		val old = o.get(PICS)
 		val arr = p.newArray()
 		if (old != null && !old.isNull) for (k in 0 until old.size()) arr.push(old.get(k))
-		for (bytes in pics) {
+		for (raw in pics) {
+			val bytes = optimizeJpeg(raw)
 			val buf = com.artifex.mupdf.fitz.Buffer()
 			buf.writeBytes(bytes)
 			val now = System.currentTimeMillis()
@@ -1131,7 +1157,7 @@ class PdfEngine(private val ctx: Context) {
 				if (bytes != null) picture = Art.decode(bytes, 900)
 			}
 		}
-		val (bm, r) = Art.render(o, picture, if (o.kind == Obj.PICTURE) 900f else 1600f)
+		val (bm, r) = Art.render(o, picture, if (o.kind == Obj.PICTURE) 900f else 1000f)
 		picture?.recycle()
 		val png = Art.png(bm)
 		bm.recycle()
@@ -1722,7 +1748,7 @@ class PdfEngine(private val ctx: Context) {
 	 * file can't be written that way, the whole PDF is saved to a temporary file, copied over the
 	 * original, and reopened. [first] runs it before everything else waiting (used when closing).
 	 */
-	fun save(first: Boolean = false, onDone: (String?) -> Unit) {
+	fun save(first: Boolean = false, compact: Boolean = false, onDone: (String?) -> Unit) {
 		val u = uri
 		post(object : Job(if (first) -200 else P_PREFETCH) {
 			override fun run() {
@@ -1733,7 +1759,7 @@ class PdfEngine(private val ctx: Context) {
 				var err: String? = null
 				var how = ""
 				var ok = false
-				if (p.canBeSavedIncrementally()) {
+				if (!compact && p.canBeSavedIncrementally()) {
 					try {
 						openRw(u).use { fd ->
 							p.save(FdStream(fd.fileDescriptor), "incremental")
@@ -1748,7 +1774,7 @@ class PdfEngine(private val ctx: Context) {
 				}
 				if (!ok) {
 					try {
-						fullSave(p, u)
+						fullSave(p, u, compact)
 						ok = true
 						how = "wrote the whole file again"
 					} catch (t: Throwable) {
@@ -1787,10 +1813,10 @@ class PdfEngine(private val ctx: Context) {
 		})
 	}
 
-	private fun fullSave(p: PDFDocument, u: Uri) {
+	private fun fullSave(p: PDFDocument, u: Uri, compact: Boolean = false) {
 		val tmp = File(ctx.cacheDir, "save-" + System.currentTimeMillis() + ".pdf")
 		try {
-			p.save(tmp.absolutePath, "compress=yes")
+			p.save(tmp.absolutePath, if (compact) "garbage=1,compress=yes" else "compress=yes")
 			val len = tmp.length()
 			var written = false
 			if (u.scheme == "content") {
