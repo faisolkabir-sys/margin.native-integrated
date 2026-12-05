@@ -1129,6 +1129,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (tool == Tool.MASK) d.engine?.addInk(page, stroke, Color.BLACK, 18f, 1f) { list, _ -> edited(d, page, list, "Mask added (not redaction)") }
 		else if (highlighter) d.engine?.addInk(page, stroke, colourFor("hpen"), 12f, 0.35f) { list, _ -> edited(d, page, list, null) }
 		else d.engine?.addInk(page, stroke, colourFor("pen"), if (Store.penWide(this)) 4f else 1.5f, 1f) { list, _ -> edited(d, page, list, null) }
+		// Pen/marker strokes are one-gesture actions. Return to navigation as soon as
+		// the stroke is committed so the next finger gesture scrolls the document.
+		if (tool == Tool.PEN || tool == Tool.HPEN || tool == Tool.MASK) setTool(Tool.NONE)
 	}
 
 	override fun onShape(page: Int, kind: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
@@ -2482,7 +2485,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			for (reply in replies) body.addView(Ui.text(c, "↳ " + reply.contents, 14f, Ui.MUTED).apply { setTextIsSelectable(true); setPadding(0, Ui.dp(c, 10f), 0, 0) })
 			if (link != null) body.addView(cardChip(R.drawable.ic_link, if (link.isWeb) link.url else "Open source PDF") { openLink(link) })
 			annotation?.let { a -> a.files.forEachIndexed { index, file -> body.addView(cardChip(R.drawable.ic_attach, file) { openNoteFile(page, a.id, index) }) } }
-			col.addView(ScrollView(c).apply { isFillViewport = false; addView(body) }, Ui.lp(Ui.MATCH, 0, if (bms.isEmpty()) 1f else .65f))
+			col.addView(ScrollView(c).apply { isFillViewport = false; addView(body) }, Ui.lp(Ui.MATCH, 0, if (bms.isEmpty()) 1f else .45f))
 		} else if (link != null) col.addView(cardChip(R.drawable.ic_link, if (link.isWeb) link.url else "Open source PDF") { openLink(link) })
 		if (bms.isNotEmpty()) {
 			var index = start.coerceIn(0, bms.lastIndex)
@@ -2510,7 +2513,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val inset = FloatingWindow.inset(c,root.width,root.height)
 		val w = minOf(maxOf(1,root.width-2*inset), maxOf(Ui.dp(c, 300f), (root.width * .64f).toInt()))
 		val estimated = if (bms.isNotEmpty()) (root.height*.65f).toInt() else Ui.dp(c, 120f + 23f * (content.length / 38f + content.count { it == '\n' }).coerceIn(2f, 20f))
-		val h = minOf(maxOf(1,root.height-2*inset), maxOf(Ui.dp(c, 180f), minOf(estimated, (root.height*.70f).toInt())))
+		val h = minOf(maxOf(1,root.height-2*inset), maxOf(Ui.dp(c, 180f), minOf(estimated, (root.height*.52f).toInt())))
 		val bounds = FloatingWindow.bounds(root.width,root.height,w,h,(root.width-w)/2,(root.height-h)/2,inset)
 		root.addView(frame, FrameLayout.LayoutParams(bounds.width(), bounds.height()).apply { leftMargin = bounds.left; topMargin = bounds.top })
 		UiMotion.enter(frame, 180L, Ui.dpf(c, 8f), true)
@@ -3615,7 +3618,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		acts.addView(status, Ui.lp(0, Ui.WRAP, 1f))
 		acts.addView(Ui.icon(c, R.drawable.ic_copy, Ui.INK, 40f) { copy(notesText(d)) })
 		acts.addView(Ui.icon(c, R.drawable.ic_share, Ui.INK, 40f) { Images.shareText(this, notesText(d), d.title) })
-		acts.addView(Ui.icon(c, R.drawable.ic_doc, Ui.INK, 40f) { exportNotesPdf() })
 		box.addView(acts)
 		box.addView(Ui.line(c))
 		// List: "CHAPTER · PAGE n" headers and notes.
@@ -3991,7 +3993,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		// Everything that is not in the bottom bar, then Settings.
 		val bar = dockIds
 		val tiles = ArrayList<Triple<Int, String, () -> Unit>>()
-		for (id in (dockConfigured + Store.BAR_ITEMS).distinct()) if (id !in bar && (id in dockConfigured || id !in setOf("contents", "goto", "search", "mask"))) tiles.add(Triple(Store.itemIcon(id), Store.itemLabel(id)) { run { runItem(id, null) } })
+		for (id in (dockConfigured + Store.BAR_ITEMS).distinct()) if (id != "mask" && id !in bar && (id in dockConfigured || id !in setOf("contents", "goto", "search", "mask"))) tiles.add(Triple(Store.itemIcon(id), Store.itemLabel(id)) { run { runItem(id, null) } })
 		tiles.add(Triple(R.drawable.ic_settings, "Settings") { run { startActivity(Intent(c, SettingsActivity::class.java)) } })
 		var r: LinearLayout? = null
 		val columns = (minOf(resources.displayMetrics.widthPixels, Ui.dp(c, 560f)) - Ui.dp(c, 40f)).div(Ui.dp(c, 88f)).coerceIn(2, 4)
@@ -4014,7 +4016,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				}
 			})
 			box.addView(Sheets.row(c, R.drawable.ic_doc, "Save a copy…") { run { saveCopy() } })
-			if (d.engine?.isPdf == true) box.addView(Sheets.row(c, R.drawable.ic_doc, "PDF of the pages with notes…") { run { exportNotesPdf() } })
 			box.addView(Sheets.row(c, R.drawable.ic_share, "Share this PDF") {
 				run {
 					val i = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, d.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
