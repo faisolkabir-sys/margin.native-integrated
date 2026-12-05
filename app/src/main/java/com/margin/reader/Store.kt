@@ -478,6 +478,9 @@ object Store {
 	// Enable for the future Callout release. Keep annotation rendering/editing independent.
 	const val CALLOUT_UI_ENABLED = false
 
+	fun interfaceMotion(ctx: Context) = prefs(ctx).getInt("interfaceMotion", 0).coerceIn(0,2)
+	fun setInterfaceMotion(ctx: Context, value: Int) = prefs(ctx).edit().putInt("interfaceMotion", value.coerceIn(0,2)).apply()
+
 	fun initialRenderBatch(ctx: Context) = prefs(ctx).getInt("initialRenderBatch", 30).coerceIn(30, 100)
 	fun setInitialRenderBatch(ctx: Context, count: Int) = prefs(ctx).edit().putInt("initialRenderBatch", count.coerceIn(30, 100)).apply()
 	fun marginMarkers(ctx: Context) = prefs(ctx).getBoolean("marginMarkers", true)

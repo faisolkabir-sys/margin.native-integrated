@@ -1,16 +1,10 @@
 package com.margin.reader
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Color
 import android.net.Uri
 import com.artifex.mupdf.fitz.Document
-import com.artifex.mupdf.fitz.Matrix
 import com.artifex.mupdf.fitz.PDFDocument
-import com.artifex.mupdf.fitz.PDFPage
 import com.artifex.mupdf.fitz.Rect
-import com.artifex.mupdf.fitz.RectI
-import com.artifex.mupdf.fitz.android.AndroidDrawDevice
 import java.io.File
 import java.io.OutputStream
 import java.util.Locale
@@ -31,9 +25,10 @@ object Notebooks {
 	private fun numberedName(folder: File, title: String, exclude: File? = null): String {
 		val clean = safe(title.removeSuffix(".pdf"))
 		val used = folder.listFiles().orEmpty().filter { it.isFile && it != exclude }.map { it.name }.toSet()
-		var n = 1
-		while ("notebook$n ($clean).pdf" in used) n++
-		return "notebook$n ($clean).pdf"
+		if ("$clean.pdf" !in used) return "$clean.pdf"
+		var n = 2
+		while ("$clean ($n).pdf" in used) n++
+		return "$clean ($n).pdf"
 	}
 	@Synchronized fun file(ctx: Context, id: String): File {
 		val legacy = File(File(ctx.filesDir, "notebooks"), "$id.pdf")
@@ -91,6 +86,7 @@ object Notebooks {
 		if (!src.isFile || src.length() <= 0L) throw java.io.IOException("Notebook file is missing or empty")
 		val clean = safe(newName)
 		val dest = File(src.parentFile, numberedName(src.parentFile, clean, src))
+		if (dest == src) { nb.name = clean; Store.putNotebook(ctx, nb); return }
 		if (dest.exists()) throw java.io.IOException("A notebook with that name already exists")
 		val tmp = File(src.parentFile, ".$id.rename")
 		src.copyTo(tmp, true)
@@ -124,44 +120,64 @@ object Notebooks {
 			return android.provider.DocumentsContract.createDocument(cr,parent,android.provider.DocumentsContract.Document.MIME_TYPE_DIR,name) ?: throw java.io.IOException("Cannot create folder $name")
 		}
 		var folder=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree))
-		folder=childDir(folder,"Margin Notebooks")
+		folder=childDir(childDir(folder,"Margin"),"Notebook")
 		val nb=Store.notebooks(ctx).firstOrNull { it.id==id }
 		val subject=nb?.folder.orEmpty().ifBlank { if (nb != null && nb.subject) nb.name else "" }
 		if(subject.isNotBlank()) folder=childDir(folder,safe(subject))
-		var target=prefs.getString("file:$id",null)?.let { Uri.parse(it) }
-		var obsolete: Uri? = null
-		if (target != null) {
-			val insideTree = try { android.provider.DocumentsContract.isChildDocument(cr,tree,target) } catch (_: Throwable) { false }
-			if (!insideTree) { obsolete = target; target = null }
+		// Stage a full verified mirror before touching the previous public PDF. SAF providers
+		// differ in rename support; if rename is unsupported, keep the old mirror and surface
+		// an error rather than truncating a good copy.
+		val target = prefs.getString("file:$id",null)?.let { Uri.parse(it) }
+		val oldFolder = prefs.getString("folder:$id",null)
+		val sameFolder = oldFolder == folder.toString()
+		val prefix = ".margin-$id-" + System.currentTimeMillis()
+		val staged = android.provider.DocumentsContract.createDocument(cr,folder,"application/pdf","$prefix.pdf")
+			?: throw java.io.IOException("Cannot stage notebook PDF")
+		var promoted = false
+		var backup: Uri? = null
+		fun digest(input: java.io.InputStream): ByteArray {
+			val md = java.security.MessageDigest.getInstance("SHA-256")
+			val buf = ByteArray(64*1024)
+			while (true) { val n=input.read(buf); if (n<0) break; if(n>0) md.update(buf,0,n) }
+			return md.digest()
 		}
-		if (target != null) {
-			try {
-				val folderId = android.provider.DocumentsContract.getDocumentId(folder)
-				val targetId = android.provider.DocumentsContract.getDocumentId(target)
-				// External-storage document IDs encode their parent path. Migrate old
-				// Margin/Notebook copies into the new Margin Notebooks directory.
-				if (folderId.contains(":") && targetId.contains(":") && targetId.substringBefore(':') == folderId.substringBefore(':') && !targetId.startsWith(folderId + "/")) {
-					obsolete = target; target = null
+		try {
+			val beforeLength = src.length()
+			val beforeModified = src.lastModified()
+			val md = java.security.MessageDigest.getInstance("SHA-256")
+			cr.openOutputStream(staged,"wt")?.use { out ->
+				src.inputStream().use { input ->
+					val buf = ByteArray(64*1024)
+					while (true) { val n=input.read(buf); if(n<0) break; if(n>0) { out.write(buf,0,n); md.update(buf,0,n) } }
 				}
-			} catch (_: Throwable) { }
-		}
-		if (target != null) {
-			var currentName: String? = null
-			try { cr.query(target, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) currentName = it.getString(0) } } catch (_: Throwable) { }
-			if (currentName != null && currentName != src.name) {
-				try {
-					val renamed = android.provider.DocumentsContract.renameDocument(cr,target,src.name)
-					if (renamed != null) target = renamed else { obsolete = target; target = null }
-				} catch (_: Throwable) { obsolete = target; target = null }
+				out.flush()
+			} ?: throw java.io.IOException("Cannot write staged PDF")
+			if (src.length()!=beforeLength || src.lastModified()!=beforeModified) throw java.io.IOException("Notebook changed during copy; try again after saving")
+			val actual=cr.openInputStream(staged)?.use { digest(it) } ?: throw java.io.IOException("Cannot verify staged PDF")
+			if (!actual.contentEquals(md.digest())) throw java.io.IOException("Notebook copy verification failed")
+			// Rename only a file previously managed in this same exact folder, never a
+			// user-selected unrelated PDF or a legacy copy from a different folder.
+			if (target != null && sameFolder) {
+				val exists = try { cr.query(target,arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID),null,null,null)?.use { it.moveToFirst() } == true } catch (_: Throwable) { false }
+				if (exists) backup = android.provider.DocumentsContract.renameDocument(cr,target,"$prefix.previous.pdf")
+					?: throw java.io.IOException("Storage provider cannot safely replace the old copy")
 			}
+			val dest = android.provider.DocumentsContract.renameDocument(cr,staged,src.name)
+				?: throw java.io.IOException("Storage provider cannot promote staged copy")
+			promoted = true
+			prefs.edit().putString("file:$id",dest.toString()).putString("folder:$id",folder.toString()).apply()
+			backup?.let { old -> try { android.provider.DocumentsContract.deleteDocument(cr,old) } catch (_: Throwable) { } }
+		} catch (t: Throwable) {
+			backup?.let { old ->
+				try {
+					val restored = android.provider.DocumentsContract.renameDocument(cr,old,src.name)
+					if (restored != null) prefs.edit().putString("file:$id",restored.toString()).apply()
+				} catch (_: Throwable) { /* keep backup recoverable */ }
+			}
+			throw t
+		} finally {
+			if (!promoted) try { android.provider.DocumentsContract.deleteDocument(cr,staged) } catch (_: Throwable) { }
 		}
-		if (target==null) {
-			target=android.provider.DocumentsContract.createDocument(cr,folder,"application/pdf",src.name) ?: throw java.io.IOException("Cannot create notebook PDF")
-		}
-		val dest=target ?: throw java.io.IOException("No destination")
-		cr.openOutputStream(dest,"wt")?.use { out -> src.inputStream().use { it.copyTo(out); out.flush() } } ?: throw java.io.IOException("Cannot write notebook PDF")
-		prefs.edit().putString("file:$id",dest.toString()).apply()
-		if (obsolete != null && obsolete != dest) try { android.provider.DocumentsContract.deleteDocument(cr,obsolete) } catch (_: Throwable) { }
 	}
 
 	private fun f(x: Float) = String.format(Locale.US, "%.2f", x)
@@ -234,55 +250,6 @@ object Notebooks {
 		val d = Document.openDocument(file(ctx, id).absolutePath)
 		try { d.countPages() } finally { d.destroy() }
 	} catch (_: Throwable) { 0 }
-
-	/** Each page as a picture, [width] pixels wide. */
-	fun renderPages(ctx: Context, id: String, width: Int, each: (Int, Bitmap) -> Unit) {
-		val d = Document.openDocument(file(ctx, id).absolutePath)
-		try {
-			for (i in 0 until d.countPages()) {
-				val page = d.loadPage(i)
-				try {
-					val r = page.bounds
-					val scale = width / (r.x1 - r.x0)
-					val bm = Bitmap.createBitmap(width, Math.round((r.y1 - r.y0) * scale), Bitmap.Config.ARGB_8888)
-					bm.eraseColor(Color.WHITE)
-					val ctm = Matrix(scale, scale)
-					val ib = RectI(Rect(r).transform(ctm))
-					val dev = AndroidDrawDevice(bm, ib.x0, ib.y0, false)
-					try { page.run(dev, ctm, null); dev.close() } finally { dev.destroy() }
-					each(i, bm)
-					bm.recycle()
-				} finally { page.destroy() }
-			}
-		} finally { d.destroy() }
-	}
-
-	/** The words written and taken into the notebook, page by page, with where each piece came from. */
-	fun text(ctx: Context, id: String, title: String): String {
-		val sb = StringBuilder("# ").append(title).append("\n")
-		val d = Document.openDocument(file(ctx, id).absolutePath)
-		try {
-			for (i in 0 until d.countPages()) {
-				val page = d.loadPage(i) as? PDFPage ?: continue
-				try {
-					val items = ArrayList<Pair<Float, String>>()
-					for (a in page.annotations ?: emptyArray()) {
-						val t = try { a.contents ?: "" } catch (_: Throwable) { "" }
-						val link = try { NoteLink.parse(a.getObject().get(NoteLink.KEY)?.asString()) } catch (_: Throwable) { null }
-						if (t.isBlank() && link == null) continue
-						val y = try { a.rect.y0 } catch (_: Throwable) { 0f }
-						var line = t.trim().replace("\n", "\n  ")
-						if (link != null && !link.isWeb) line += (if (line.isEmpty()) "" else "  ") + "_(" + Files.prettyName(link.name) + ", p." + (link.page + 1) + ")_"
-						items.add(Pair(y, "- " + line.ifEmpty { "(picture)" }))
-					}
-					if (items.isEmpty()) continue
-					sb.append("\n## Page ").append(i + 1).append("\n\n")
-					for ((_, s) in items.sortedBy { it.first }) sb.append(s).append("\n")
-				} finally { page.destroy() }
-			}
-		} finally { d.destroy() }
-		return sb.toString()
-	}
 
 	fun copyTo(ctx: Context, id: String, out: OutputStream) = file(ctx, id).inputStream().use { it.copyTo(out) }
 

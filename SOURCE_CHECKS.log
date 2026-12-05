@@ -1,0 +1,9 @@
+ 280dp: maximum 4 configured 52dp actions + More; dock eligible=False
+ 320dp: maximum 5 configured 52dp actions + More; dock eligible=False
+ 360dp: maximum 5 configured 52dp actions + More; dock eligible=False
+ 393dp: maximum 6 configured 52dp actions + More; dock eligible=False
+ 600dp: maximum 10 configured 52dp actions + More; dock eligible=False
+ 620dp: maximum 10 configured 52dp actions + More; dock eligible=True
+ 800dp: maximum 14 configured 52dp actions + More; dock eligible=True
+1280dp: maximum 23 configured 52dp actions + More; dock eligible=True
+PASS: 82 XML files parsed, 65 drawable references resolved, 18 Kotlin source files inventoried, 120 floating-window geometry cases.

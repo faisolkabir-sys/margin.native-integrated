@@ -95,9 +95,9 @@ class SettingsActivity : Activity() {
 		for (s in favs) strip.addView(setChip(s, true))
 		body.addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(strip) })
 		val actions = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, Ui.dp(c, 12f), 0, 0) }
-		actions.addView(Ui.button(c, "Save as favourite", false) { saveFavourite() })
+		actions.addView(Ui.button(c, "Save as favourite", false) { saveFavourite() }, Ui.lp(0,Ui.WRAP,1f))
 		actions.addView(View(c), LinearLayout.LayoutParams(Ui.dp(c, 10f), 1))
-		actions.addView(Ui.button(c, "Reset", false) { Store.setColours(c, Store.PRESETS[0].colours.copyOf()); build() })
+		actions.addView(Ui.button(c, "Reset", false) { Store.setColours(c, Store.PRESETS[0].colours.copyOf()); build() }, Ui.lp(0,Ui.WRAP,1f))
 		body.addView(actions)
 		if (favs.isNotEmpty()) body.addView(Ui.text(c, "Long-press a favourite to delete it.", 12f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 8f), 0, 0) })
 
@@ -106,6 +106,8 @@ class SettingsActivity : Activity() {
 		/* ---------- reading ---------- */
 		body.addView(header("READING"))
 		val rd = card()
+		rd.addView(Ui.text(c, "Interface motion", 14f))
+		rd.addView(Sheets.segment(c, arrayOf("Smooth", "Fast", "Off"), Store.interfaceMotion(c)) { Store.setInterfaceMotion(c, it) })
 		rd.addView(Ui.text(c, "Page slider", 14f).apply { setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f)) })
 		rd.addView(Sheets.segment(c, arrayOf("Horizontal (bottom)", "Vertical (right edge)"), if (Store.sliderVertical(c)) 1 else 0) { Store.setSliderVertical(c, it == 1) })
 		rd.addView(Ui.text(c, if (Store.CALLOUT_UI_ENABLED) "Layout for PDFs opened for the first time (the layout button at the top changes the open PDF: layout, page colour, callouts)" else "Layout for PDFs opened for the first time (the layout button at the top changes the open PDF: layout, page colour)", 14f).apply { setPadding(0, Ui.dp(c, 12f), 0, Ui.dp(c, 8f)) })
