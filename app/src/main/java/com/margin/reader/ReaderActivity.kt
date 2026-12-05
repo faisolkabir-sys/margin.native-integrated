@@ -845,7 +845,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (resultCode != RESULT_OK) { if (requestCode == REQ_GALLERY || requestCode == REQ_CAMERA) pendingPicture = null; return }
 		if (requestCode == REQ_NB_FOLDER) {
 			val uri=data?.data ?: return
-			try { Notebooks.setPublicFolder(this,uri); notebookReady { }; toast("Notebook folder selected") } catch (t: Throwable) { toast("Folder access failed: ${t.message}") }
+			try {
+				Notebooks.setPublicFolder(this,uri)
+				val ids = Store.notebooks(this).map { it.id }
+				val context = applicationContext
+				notebookSync.execute { for (id in ids) try { Notebooks.syncPublic(context,id) } catch (t:Throwable) { android.util.Log.e("Margin", "Notebook export failed: $id", t) }; main.post { if (!isFinishing) toast("Notebooks copied to Margin Notebooks") } }
+			} catch (t: Throwable) { toast("Folder access failed: ${t.message}") }
 			return
 		}
 		if (requestCode == REQ_NB_PDF || requestCode == REQ_NB_PNG || requestCode == REQ_NB_TEXT) { data?.data?.let { notebookSaved(requestCode, it) }; return }
@@ -4183,8 +4188,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val d = bookDoc() ?: run { toast("Open a PDF first"); return }
 		val b = d.book ?: return
 		val id = Store.notebookFor(this, b.key) ?: Store.notebookFor(this, b.name)
-		val nb = id?.let { x -> Store.notebooks(this).firstOrNull { it.id == x && Notebooks.file(this, it.id).exists() } }
-		if (nb != null) showNotebook(nb, then) else chooseNotebook(b, then)
+		val nb = id?.let { x -> Store.notebooks(this).firstOrNull { it.id == x } }
+		if (nb != null) {
+			val existing = try { Notebooks.file(this, nb.id) } catch (t: Throwable) { toast("Could not locate this notebook: ${t.message}"); return }
+			if (!existing.isFile || existing.length() <= 0L) { toast("This notebook file is missing or empty. Margin did not create a replacement."); if (!Notebooks.hasPublicFolder(this)) promptNotebookStorage(); return }
+			showNotebook(nb, then)
+			if (!Notebooks.hasPublicFolder(this)) root.post { promptNotebookStorage() }
+		} else chooseNotebook(b, then)
 	}
 
 	/** Which notebook this book's notes go to: one for the book, one for a subject, or one made before. */
@@ -4197,11 +4207,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val ordered = if (Store.subjectNotebooks(c)) first.reversed() else first
 		val items = (ordered + listOf("New book notebook in a subject folder…") + all.map { (if (it.subject) "Subject · " else "Book · ") + it.name }).toTypedArray()
 		fun use(nb: Store.Notebook) { Store.setNotebookFor(c, b.key, nb.id); showNotebook(nb, then) }
-		fun make(name: String, subj: Boolean, folderName: String = if (subj) name else subject) {
+		fun make(name: String, subj: Boolean, folderName: String = if (subj) name else "") {
 			val nb = Store.Notebook(Notebooks.newId(), name.ifBlank { "Notebook" }, subj, folder = folderName)
 			Store.putNotebook(c, nb)
 			try { Notebooks.create(c, nb.id, Store.paper(c)) } catch (t: Throwable) { Store.setNotebooks(c,Store.notebooks(c).filter { it.id != nb.id }); toast("Could not make the notebook: " + (t.message ?: t)); return }
 			use(Store.notebooks(c).firstOrNull { it.id == nb.id } ?: nb)
+			if (!Notebooks.hasPublicFolder(c)) promptNotebookStorage()
 		}
 		AlertDialog.Builder(c, R.style.MarginDialog)
 			.setTitle("Notebook for “" + bookName.take(40) + "”")
@@ -4215,6 +4226,22 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				}
 			}
 			.setNegativeButton("Cancel", null)
+			.show()
+	}
+
+	/** Ask once where the shared, user-visible notebook copies should live. */
+	private fun promptNotebookStorage() {
+		val prefs = getSharedPreferences("notebook_public", MODE_PRIVATE)
+		if (Notebooks.hasPublicFolder(this) || prefs.getBoolean("asked", false)) return
+		prefs.edit().putBoolean("asked", true).apply()
+		AlertDialog.Builder(this, R.style.MarginDialog)
+			.setTitle("Choose notebook storage")
+			.setMessage("Choose the SD card or internal shared-storage root. Margin will create a folder named ‘Margin Notebooks’ there. Your notebook is already safely stored inside Margin until you choose.")
+			.setPositiveButton("Choose folder") { _, _ ->
+				try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), REQ_NB_FOLDER) }
+				catch (_: Throwable) { toast("Folder picker unavailable") }
+			}
+			.setNegativeButton("Later", null)
 			.show()
 	}
 
@@ -4238,11 +4265,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			return
 		}
 		shutNotebook {
-			val u = Notebooks.uri(this, nb.id)
 			val f = Notebooks.file(this, nb.id)
+			if (!f.isFile || f.length() <= 0L) { toast("Notebook file is missing or empty; it was not replaced"); return@shutNotebook }
+			val u = Uri.fromFile(f)
 			val d = Doc(u)
 			if (page >= 0) nb.page = page
-			d.book = Book(nb.name + "|" + f.length(), u.toString(), nb.name + ".pdf", f.length(), page = nb.page)
+			d.book = Book(f.name + "|" + f.length(), u.toString(), f.name, f.length(), page = nb.page)
 			noteDoc = d
 			noteNb = nb
 			noteTitle.text = nb.name
@@ -4332,25 +4360,43 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val nb = noteNb ?: return
 		val m = PopupMenu(this, anchor)
 		m.menu.add(0, 2, 1, "Delete this page")
-		m.menu.add(0, 3, 2, "Save to tablet: PDF")
+		m.menu.add(0, 3, 2, "Export PDF copy…")
 		m.menu.add(0, 6, 5, "Share PDF")
 		m.menu.add(0, 8, 7, if (noteFloat) "Dock beside the book" else "Float over the book")
 		m.menu.add(0, 9, 8, "Rename…")
 		m.menu.add(0, 10, 9, "Use another notebook for this book…")
-		m.menu.add(0, 11, 10, "Choose device notebook folder…")
+		m.menu.add(0, 11, 10, "Choose SD card / shared storage folder…")
 		m.setOnMenuItemClickListener { item ->
 			when (item.itemId) {
 				2 -> deleteNotebookPage()
-				3 -> notebookReady { createFile(REQ_NB_PDF, "application/pdf", nb.name + ".pdf") }
+				3 -> notebookReady { createFile(REQ_NB_PDF, "application/pdf", "notebook-copy (" + nb.name + ").pdf") }
 				6 -> notebookReady { sharePdf(nb) }
 				8 -> { noteFloat = !noteFloat; placeNotebookPane() }
-				9 -> askText("Rename notebook", "Name", nb.name) { s -> nb.name = s; Store.putNotebook(this, nb); noteTitle.text = s; noteDoc?.book?.name = "$s.pdf"; if (notesActive) titleView.text = s }
+				9 -> askText("Rename notebook", "Name", nb.name) { s -> renameNotebook(nb, s) }
 				10 -> bookDoc()?.book?.let { b -> chooseNotebook(b, null) }
 				11 -> try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION), REQ_NB_FOLDER) } catch (_: Throwable) { toast("Folder picker unavailable") }
 			}
 			true
 		}
 		m.show()
+	}
+
+	/** Save and close MuPDF before changing the actual PDF filename; then reopen the same ID. */
+	private fun renameNotebook(nb: Store.Notebook, newName: String) {
+		shutNotebook {
+			Thread {
+				var err: String? = null
+				try { Notebooks.rename(applicationContext, nb.id, newName); if (Notebooks.hasPublicFolder(applicationContext)) Notebooks.syncPublic(applicationContext, nb.id) }
+				catch (t: Throwable) { err = t.message ?: t.toString() }
+				main.post {
+					if (err != null) toast("Could not rename notebook: $err")
+					else toast("Notebook renamed")
+					noteTitle.text = nb.name
+					if (notesActive) titleView.text = nb.name
+					showNotebook(nb)
+				}
+			}.start()
+		}
 	}
 
 	/** Saves the notebook file, then runs [then]. */

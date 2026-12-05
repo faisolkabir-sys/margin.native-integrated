@@ -24,35 +24,87 @@ object Notebooks {
 	const val H = 842f
 	val PAPERS = listOf("Plain", "Lined", "Dotted", "Squared")
 
-	fun dir(ctx: Context) = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Margin/Notebook").apply { mkdirs() }
+	/** Private working copies are authoritative; syncPublic mirrors them into shared storage. */
+	fun dir(ctx: Context) = File(ctx.filesDir, "notebook-pdfs").apply { mkdirs() }
+	private fun oldDir(ctx: Context) = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Margin/Notebook")
 	private fun safe(s: String) = s.replace(Regex("[^\\p{L}\\p{N} ._()-]"), "_").trim().trim('.').take(100).ifBlank { "Notebook" }
+	private fun numberedName(folder: File, title: String, exclude: File? = null): String {
+		val clean = safe(title.removeSuffix(".pdf"))
+		val used = folder.listFiles().orEmpty().filter { it.isFile && it != exclude }.map { it.name }.toSet()
+		var n = 1
+		while ("notebook$n ($clean).pdf" in used) n++
+		return "notebook$n ($clean).pdf"
+	}
 	@Synchronized fun file(ctx: Context, id: String): File {
 		val legacy = File(File(ctx.filesDir, "notebooks"), "$id.pdf")
 		val nb = Store.notebooks(ctx).firstOrNull { it.id == id } ?: return legacy
 		val base = dir(ctx)
-		if (nb.path.isNotBlank()) return File(base, nb.path)
-		val folder = if (nb.folder.isNotBlank()) File(base, safe(nb.folder)) else if (nb.subject) File(base, safe(nb.name)) else base
+		val folderName = nb.folder.ifBlank { if (nb.subject) nb.name else "" }
+		val folder = if (folderName.isNotBlank()) File(base, safe(folderName)) else base
 		folder.mkdirs()
-		val name = safe(nb.name.removeSuffix(".pdf"))
-		var dest = File(folder, "$name.pdf")
-		if (dest.exists()) dest = File(folder, "$name-$id.pdf")
-		if (legacy.exists()) {
+		val recorded = nb.path.takeIf { it.isNotBlank() }?.let { File(base, it) }
+		if (recorded != null && recorded.isFile && recorded.length() > 0L) return recorded
+		val oldRecorded = nb.path.takeIf { it.isNotBlank() }?.let { File(oldDir(ctx), it) }
+		val candidates = listOfNotNull(oldRecorded, legacy, File(oldDir(ctx), "$id.pdf")).distinct()
+		val source = candidates.firstOrNull { it.isFile && it.length() > 0L }
+		val dest = File(folder, numberedName(folder, nb.name))
+		if (source != null) {
+			val tmp = File(folder, ".$id.migrate")
 			try {
-				val tmp = File(folder, ".$id.migrate")
-				legacy.copyTo(tmp, true)
-				if (tmp.length() != legacy.length() || !tmp.renameTo(dest)) return legacy
-			} catch (_: Throwable) { return legacy }
+				source.copyTo(tmp, true)
+				if (tmp.length() != source.length()) throw java.io.IOException("Notebook copy verification failed")
+				if (dest.exists() || !tmp.renameTo(dest)) throw java.io.IOException("Could not finish notebook migration")
+				nb.path = dest.relativeTo(base).path
+				Store.putNotebook(ctx, nb)
+				return dest
+			} catch (t: Throwable) { tmp.delete(); throw t }
 		}
-		nb.path = dest.relativeTo(base).path
+		// Recover the working copy from the last shared-storage mirror if app data was cleared
+		// or an old path disappeared. Never manufacture a blank file over the existing mirror.
+		val publicUri = ctx.getSharedPreferences("notebook_public", Context.MODE_PRIVATE).getString("file:$id", null)?.let { Uri.parse(it) }
+		if (publicUri != null) {
+			val tmp = File(folder, ".$id.restore")
+			try {
+				ctx.contentResolver.openInputStream(publicUri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+				if (tmp.isFile && tmp.length() > 0L && !dest.exists() && tmp.renameTo(dest)) {
+					nb.path = dest.relativeTo(base).path
+					Store.putNotebook(ctx, nb)
+					return dest
+				}
+			} catch (t: Throwable) { tmp.delete(); throw java.io.IOException("Could not restore notebook from shared storage: ${t.message}") }
+			tmp.delete()
+		}
+		// Preserve the recorded destination if it exists but is temporarily unreadable; do not
+		// silently replace a missing/corrupt notebook with a blank PDF.
+		if (recorded != null) return recorded
+		val name = numberedName(folder, nb.name)
+		val target = File(folder, name)
+		nb.path = target.relativeTo(base).path
 		Store.putNotebook(ctx, nb)
-		return dest
+		return target
 	}
-	fun uri(ctx: Context, id: String): Uri = Uri.fromFile(file(ctx, id))
 
-	/** A user-selected SAF parent. The working PDFs remain local for safe MuPDF edits. */
+	/** Rename the actual working PDF without changing its stable notebook ID. */
+	@Synchronized fun rename(ctx: Context, id: String, newName: String) {
+		val nb = Store.notebooks(ctx).firstOrNull { it.id == id } ?: throw java.io.IOException("Notebook record missing")
+		val src = file(ctx, id)
+		if (!src.isFile || src.length() <= 0L) throw java.io.IOException("Notebook file is missing or empty")
+		val clean = safe(newName)
+		val dest = File(src.parentFile, numberedName(src.parentFile, clean, src))
+		if (dest.exists()) throw java.io.IOException("A notebook with that name already exists")
+		val tmp = File(src.parentFile, ".$id.rename")
+		src.copyTo(tmp, true)
+		if (tmp.length() != src.length() || !tmp.renameTo(dest)) { tmp.delete(); throw java.io.IOException("Could not safely rename notebook") }
+		if (!src.delete()) { dest.delete(); throw java.io.IOException("Could not replace the old notebook filename") }
+		nb.name = clean
+		nb.path = dest.relativeTo(dir(ctx)).path
+		Store.putNotebook(ctx, nb)
+	}
+
+	/** A user-selected shared-storage root. The working PDFs remain local for safe MuPDF edits. */
 	fun setPublicFolder(ctx: Context, tree: Uri) {
 		ctx.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-		ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE).edit().clear().putString("tree",tree.toString()).apply()
+		ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE).edit().putString("tree",tree.toString()).apply()
 	}
 	fun hasPublicFolder(ctx: Context) = ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE).contains("tree")
 	@Synchronized fun syncPublic(ctx: Context, id: String) {
@@ -60,7 +112,7 @@ object Notebooks {
 		val tree = prefs.getString("tree",null)?.let { Uri.parse(it) } ?: return
 		val cr = ctx.contentResolver
 		val src = file(ctx,id)
-		if (!src.exists()) throw java.io.IOException("Notebook file missing")
+		if (!src.isFile || src.length() <= 0L) throw java.io.IOException("Notebook file missing or empty")
 		fun childDir(parent: Uri, name: String): Uri {
 			val parentId=android.provider.DocumentsContract.getDocumentId(parent)
 			val children=android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree,parentId)
@@ -71,18 +123,45 @@ object Notebooks {
 			}
 			return android.provider.DocumentsContract.createDocument(cr,parent,android.provider.DocumentsContract.Document.MIME_TYPE_DIR,name) ?: throw java.io.IOException("Cannot create folder $name")
 		}
+		var folder=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree))
+		folder=childDir(folder,"Margin Notebooks")
+		val nb=Store.notebooks(ctx).firstOrNull { it.id==id }
+		val subject=nb?.folder.orEmpty().ifBlank { if (nb != null && nb.subject) nb.name else "" }
+		if(subject.isNotBlank()) folder=childDir(folder,safe(subject))
 		var target=prefs.getString("file:$id",null)?.let { Uri.parse(it) }
+		var obsolete: Uri? = null
+		if (target != null) {
+			val insideTree = try { android.provider.DocumentsContract.isChildDocument(cr,tree,target) } catch (_: Throwable) { false }
+			if (!insideTree) { obsolete = target; target = null }
+		}
+		if (target != null) {
+			try {
+				val folderId = android.provider.DocumentsContract.getDocumentId(folder)
+				val targetId = android.provider.DocumentsContract.getDocumentId(target)
+				// External-storage document IDs encode their parent path. Migrate old
+				// Margin/Notebook copies into the new Margin Notebooks directory.
+				if (folderId.contains(":") && targetId.contains(":") && targetId.substringBefore(':') == folderId.substringBefore(':') && !targetId.startsWith(folderId + "/")) {
+					obsolete = target; target = null
+				}
+			} catch (_: Throwable) { }
+		}
+		if (target != null) {
+			var currentName: String? = null
+			try { cr.query(target, arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) currentName = it.getString(0) } } catch (_: Throwable) { }
+			if (currentName != null && currentName != src.name) {
+				try {
+					val renamed = android.provider.DocumentsContract.renameDocument(cr,target,src.name)
+					if (renamed != null) target = renamed else { obsolete = target; target = null }
+				} catch (_: Throwable) { obsolete = target; target = null }
+			}
+		}
 		if (target==null) {
-			var folder=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree))
-			folder=childDir(childDir(folder,"Margin"),"Notebook")
-			val nb=Store.notebooks(ctx).firstOrNull { it.id==id }
-			val subject=nb?.folder.orEmpty().ifBlank { if (nb?.subject==true) nb.name else "" }
-			if(subject.isNotBlank()) folder=childDir(folder,safe(subject))
 			target=android.provider.DocumentsContract.createDocument(cr,folder,"application/pdf",src.name) ?: throw java.io.IOException("Cannot create notebook PDF")
-			prefs.edit().putString("file:$id",target.toString()).apply()
 		}
 		val dest=target ?: throw java.io.IOException("No destination")
-		cr.openOutputStream(dest,"wt")?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: throw java.io.IOException("Cannot write notebook PDF")
+		cr.openOutputStream(dest,"wt")?.use { out -> src.inputStream().use { it.copyTo(out); out.flush() } } ?: throw java.io.IOException("Cannot write notebook PDF")
+		prefs.edit().putString("file:$id",dest.toString()).apply()
+		if (obsolete != null && obsolete != dest) try { android.provider.DocumentsContract.deleteDocument(cr,obsolete) } catch (_: Throwable) { }
 	}
 
 	private fun f(x: Float) = String.format(Locale.US, "%.2f", x)
@@ -126,12 +205,15 @@ object Notebooks {
 	/** Makes a new notebook file with one page. */
 	fun create(ctx: Context, id: String, kind: Int) {
 		val out = file(ctx, id)
+		if (out.exists() && out.length() > 0L) throw java.io.IOException("Notebook already exists; refusing to overwrite it")
 		out.parentFile?.mkdirs()
+		val tmp = File(out.parentFile, ".$id.create")
 		val doc = PDFDocument()
 		try {
 			doc.insertPage(-1, newPage(doc, kind))
-			doc.save(out.absolutePath, "compress")
+			doc.save(tmp.absolutePath, "compress")
 		} finally { doc.destroy() }
+		if (!tmp.isFile || tmp.length() <= 0L || !tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException("Could not create notebook PDF") }
 	}
 
 	/** Adds a page after page [after] (-1: at the end), or deletes page [delete]. The notebook must be closed. */
