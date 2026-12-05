@@ -4,6 +4,9 @@
 **Baseline:** Native Android / Kotlin / classic Views / MuPDF fitz Java 1.28.5.  
 **Rule:** Preserve the current PDF/Notebook architecture and minimal Margin visual identity. Inspect the existing implementation before changing it. The user has requested starting all eleven workstreams together. Keep each workstream separately testable and perform compile and regression checks before release. Do not claim Fire HD 10 device verification unless it has actually been performed.
 
+
+> **Latest planning update (5 December 2026):** Phases 12–22 supersede conflicting historical requirements below. Secondary floating PDF viewer (Phase 5) is to be removed; selected-page/symmetric crop (Phase 7) is replaced by manual odd/even templates applied across the document. Phase 8 is expanded by the Smart Callout design (Phase 22). See [Phases 12–22 development plan](Margin-Development-Plan-Phases-12-22.md). These are planned changes, not implemented source.
+
 ## Approved implementation order
 
 The consolidated backlog contains eleven phases, confirmed on 5 December 2026. All eleven workstreams have first-pass source changes in this revision; no feature is considered release-ready before compile and runtime regression checks.

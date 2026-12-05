@@ -1,5 +1,5 @@
 # Combined development revision — implementation plan
-All eleven workstreams are authorized together. Existing Kotlin/Views/MuPDF architecture and document format remain; no Gradle build, APK or Git push in this session.
+Historical baseline: all eleven workstreams were authorized together. The latest planned changes, including removal of secondary floating PDF viewer, manual odd/even crop, and Smart Callout, are in [Phases 12–22](Margin-Development-Plan-Phases-12-22.md). Existing Kotlin/Views/MuPDF architecture and document format remain; no Gradle build, APK or Git push in this session.
 
 | Phase | Existing implementation audited | Planned change and risk |
 |---|---|---|

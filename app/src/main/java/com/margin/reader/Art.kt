@@ -228,25 +228,31 @@ class Obj(
 	/** A label on the box ("Exam", "Tip"…) and its colour. */
 	var tag: String = "",
 	var tagColor: Int = 0,
+	var mode: Int = 0, // Classic, Margin, Popup, Multi-anchor
+	var anchors: List<Pair<Float, Float>> = emptyList(),
+	var locked: Boolean = false,
+	var backgroundColor: Int = Color.WHITE,
+	var opacity: Int = 100,
+	var border: Boolean = true,
 ) {
 	val hasTip: Boolean get() = !tipX.isNaN()
 	val isText: Boolean get() = kind == CALLOUT || kind == TEXTBOX || kind == TYPEWRITER
 
 	fun copy() = Obj(kind, RectF(box), tipX, tipY, color, style.copy(), solid, design, group, label, text, pics, tipStyle, src,
-		lineKind, cx, cy, dashed, lineW, head, tag, tagColor)
+		lineKind, cx, cy, dashed, lineW, head, tag, tagColor, mode, anchors.toList(), locked, backgroundColor, opacity, border)
 
 	/** Bubbles draw a tail to the point instead of a line. */
 	val bubbly: Boolean get() = kind == CALLOUT && design in 4..8
 
 	fun json(): String = JSONObject()
-		.put("v", 3).put("k", kind)
+		.put("v", 4).put("k", kind)
 		.put("bx", box.left.toDouble()).put("by", box.top.toDouble()).put("bw", box.width().toDouble()).put("bh", box.height().toDouble())
 		.put("t", if (hasTip) 1 else 0).put("tx", if (hasTip) tipX.toDouble() else 0.0).put("ty", if (hasTip) tipY.toDouble() else 0.0)
 		.put("c", color).put("st", style.json()).put("so", if (solid) 1 else 0).put("d", design).put("g", group)
 		.put("ts", tipStyle).put("src", src)
 		.put("lk", lineKind).put("cx", if (cx.isNaN()) -99999.0 else cx.toDouble()).put("cy", if (cy.isNaN()) -99999.0 else cy.toDouble())
 		.put("da", if (dashed) 1 else 0).put("lw", lineW).put("hd", head).put("tg", tag).put("tc", tagColor)
-		.put("l", label)
+		.put("l", label).put("mode", mode).put("anchors", org.json.JSONArray().apply { anchors.forEach { (x,y) -> put(org.json.JSONArray().put(x.toDouble()).put(y.toDouble())) } }).put("locked", locked).put("bg", backgroundColor).put("opacity", opacity).put("border", border)
 		.toString().let { Art.ascii(it) }
 
 	companion object {
@@ -276,7 +282,14 @@ class Obj(
 					o.optInt("lk"), o.optDouble("cx", -99999.0).let { if (it < -99998) Float.NaN else it.toFloat() },
 					o.optDouble("cy", -99999.0).let { if (it < -99998) Float.NaN else it.toFloat() },
 					o.optInt("da") == 1, o.optInt("lw", 1), o.optInt("hd", 1),
-					o.optString("tg").replace(Regex("\\\\u([0-9a-fA-F]{4})")) { m -> m.groupValues[1].toInt(16).toChar().toString() }, o.optInt("tc"))
+					o.optString("tg").replace(Regex("\\\\u([0-9a-fA-F]{4})")) { m -> m.groupValues[1].toInt(16).toChar().toString() }, o.optInt("tc")).apply {
+					mode = o.optInt("mode").coerceIn(0, 3)
+					anchors = o.optJSONArray("anchors")?.let { arr -> (0 until arr.length()).mapNotNull { i -> arr.optJSONArray(i)?.let { a -> val x = a.optDouble(0).toFloat(); val y = a.optDouble(1).toFloat(); if (x.isFinite() && y.isFinite()) Pair(x,y) else null } } } ?: emptyList()
+					locked = o.optBoolean("locked")
+					backgroundColor = o.optInt("bg", Color.WHITE)
+					opacity = o.optInt("opacity", 100).coerceIn(0,100)
+					border = o.optBoolean("border", true)
+				}
 			}
 		} catch (_: Throwable) { null }
 
@@ -394,6 +407,7 @@ object Art {
 			// Clouds, bursts and shadows reach outside the box.
 			val out = when (o.design) { 6 -> o.box.height().coerceAtMost(o.box.width()) * 0.4f + 2f; 7 -> 11f; 10 -> 4f; else -> 0f }
 			r.inset(-out, -out)
+			for ((x,y) in o.anchors) r.union(x,y)
 			if (o.tag.isNotEmpty()) r.top = minOf(r.top, o.box.top - 8f)
 			if (o.hasTip) {
 				r.union(o.tipX, o.tipY)
@@ -617,6 +631,7 @@ object Art {
 		when (o.kind) {
 			Obj.CALLOUT -> {
 				drawLeader(c, o, false)
+				if (o.mode == 3) for ((x,y) in o.anchors) drawLeader(c, o.copy().apply { tipX = x; tipY = y; cx = Float.NaN; cy = Float.NaN; lineKind = 0; anchors = emptyList() }, false)
 				stroke.strokeWidth = LINE_W[o.lineW.coerceIn(0, 2)] * 0.85f
 				when (o.design) {
 					1 -> { // Rounded (older)
@@ -687,9 +702,9 @@ object Art {
 						c.drawPath(f2, fill)
 					}
 					11 -> { // Clean card: new design ID; all previous IDs retain their appearance.
-						if (o.solid) { fill.color = Color.WHITE; c.drawRoundRect(b, 4f, 4f, fill) }
-						stroke.color = light(o.color, 0.45f); stroke.strokeWidth = 0.7f
-						c.drawRoundRect(b, 4f, 4f, stroke)
+						if (o.solid) { fill.color = (o.backgroundColor and 0x00FFFFFF) or ((o.opacity * 255 / 100) shl 24); c.drawRoundRect(b, 4f, 4f, fill) }
+						stroke.color = light(o.color, 0.45f); stroke.strokeWidth = LINE_W[o.lineW.coerceIn(0,2)]
+						if (o.border) c.drawRoundRect(b, 4f, 4f, stroke)
 						fill.color = o.color
 						c.drawRoundRect(RectF(b.left + 1f, b.top + 3f, b.left + 3f, maxOf(b.top + 3f, b.bottom - 3f)), 1f, 1f, fill)
 					}

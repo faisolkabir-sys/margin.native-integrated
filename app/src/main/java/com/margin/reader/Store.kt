@@ -76,7 +76,9 @@ class Book(
 	/** Title, subject and keywords written inside the PDF (read once, for sorting by subject). */
 	var meta: String = "",
 	var evenCrop: Boolean = false,
-	var cropPages: String = "", // empty = all pages; otherwise comma-separated zero-based pages
+	var cropPages: String = "", // legacy
+	var oddManualCrop: String = "",
+	var evenManualCrop: String = "",
 ) {
 	/** The file is gone from its place (only known for files found by Update library). */
 	val isMissing: Boolean get() = uri.startsWith("file://") && !java.io.File(android.net.Uri.parse(uri).path ?: "").exists()
@@ -92,7 +94,7 @@ class Book(
 		.put("fav", fav).put("notes", notes).put("colour", colour)
 		.put("layout", layout).put("crop", crop).put("finished", finished)
 			.put("folder", folder).put("subject", subject).put("subjectManual", subjectManual).put("meta", meta)
-		.put("evenCrop", evenCrop).put("cropPages", cropPages)
+		.put("evenCrop", evenCrop).put("cropPages", cropPages).put("oddManualCrop", oddManualCrop).put("evenManualCrop", evenManualCrop)
 
 	companion object {
 		fun from(j: JSONObject) = Book(
@@ -100,7 +102,7 @@ class Book(
 			j.optInt("page"), j.optInt("pages"), j.optLong("opened"), j.optBoolean("fav"),
 			j.optInt("notes"), j.optInt("colour", -1), j.optInt("layout", -1), j.optBoolean("crop"), j.optBoolean("finished"),
 			j.optString("folder"), j.optString("subject"), j.optBoolean("subjectManual"), j.optString("meta"),
-			j.optBoolean("evenCrop"), j.optString("cropPages")
+			j.optBoolean("evenCrop"), j.optString("cropPages"), j.optString("oddManualCrop"), j.optString("evenManualCrop")
 		)
 	}
 }
@@ -417,7 +419,7 @@ object Store {
 	fun setStampH(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("stampH", v.coerceIn(10f, 160f)).apply()
 
 	/** Sticky-note icon size for new notes, in points (20 standard). */
-	fun noteSize(ctx: Context) = prefs(ctx).getInt("noteSize", 20)
+	fun noteSize(ctx: Context) = prefs(ctx).getInt("noteSize", 40)
 	fun setNoteSize(ctx: Context, v: Int) = prefs(ctx).edit().putInt("noteSize", v).apply()
 
 	fun calloutDesign(ctx: Context) = prefs(ctx).getInt("calloutDesign2", 11).coerceIn(0, Obj.DESIGNS.lastIndex)
@@ -577,27 +579,27 @@ object Store {
 	/* ---------- notebooks ---------- */
 
 	/** A notebook: its own PDF in Margin's folder. [subject] notebooks take notes from several books. */
-	class Notebook(val id: String, var name: String, var subject: Boolean, var page: Int = 0)
+	class Notebook(val id: String, var name: String, var subject: Boolean, var page: Int = 0, var folder: String = "", var path: String = "")
 
 	fun notebooks(ctx: Context): MutableList<Notebook> {
 		val out = ArrayList<Notebook>()
 		try {
 			val a = JSONArray(prefs(ctx).getString("notebooks", "[]"))
-			for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Notebook(o.getString("id"), o.getString("n"), o.optBoolean("s"), o.optInt("p"))) }
+			for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(Notebook(o.getString("id"), o.getString("n"), o.optBoolean("s"), o.optInt("p"), o.optString("folder"), o.optString("path"))) }
 		} catch (_: Throwable) { }
 		return out
 	}
 
 	fun setNotebooks(ctx: Context, l: List<Notebook>) {
 		val a = JSONArray()
-		for (x in l) a.put(JSONObject().put("id", x.id).put("n", x.name).put("s", x.subject).put("p", x.page))
+		for (x in l) a.put(JSONObject().put("id", x.id).put("n", x.name).put("s", x.subject).put("p", x.page).put("folder", x.folder).put("path", x.path))
 		prefs(ctx).edit().putString("notebooks", a.toString()).apply()
 	}
 
 	fun putNotebook(ctx: Context, nb: Notebook) {
 		val l = notebooks(ctx)
 		val i = l.indexOfFirst { it.id == nb.id }
-		if (i >= 0) l[i] = nb else l.add(nb)
+		if (i >= 0) { if (nb.path.isBlank()) nb.path = l[i].path; l[i] = nb } else l.add(nb)
 		setNotebooks(ctx, l)
 	}
 
@@ -614,6 +616,13 @@ object Store {
 	fun setSubjectNotebooks(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("nbSubject", v).apply()
 
 	/** How wide the docked notebook is (part of the screen). */
+	fun floatWidth(ctx: Context) = prefs(ctx).getFloat("nbFloatW", .54f)
+	fun floatHeight(ctx: Context) = prefs(ctx).getFloat("nbFloatH", .65f)
+	fun floatX(ctx: Context) = prefs(ctx).getFloat("nbFloatX", Float.NaN)
+	fun floatY(ctx: Context) = prefs(ctx).getFloat("nbFloatY", Float.NaN)
+	fun setFloatSize(ctx: Context, w: Float, h: Float) { prefs(ctx).edit().putFloat("nbFloatW", w).putFloat("nbFloatH", h).apply() }
+	fun setFloatPosition(ctx: Context, x: Float, y: Float) { prefs(ctx).edit().putFloat("nbFloatX", x).putFloat("nbFloatY", y).apply() }
+
 	fun notebookWidth(ctx: Context) = prefs(ctx).getFloat("nbW", 0.45f)
 	fun setNotebookWidth(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("nbW", v).apply()
 

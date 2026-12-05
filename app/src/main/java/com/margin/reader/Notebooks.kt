@@ -24,9 +24,66 @@ object Notebooks {
 	const val H = 842f
 	val PAPERS = listOf("Plain", "Lined", "Dotted", "Squared")
 
-	fun dir(ctx: Context) = File(ctx.filesDir, "notebooks").apply { mkdirs() }
-	fun file(ctx: Context, id: String) = File(dir(ctx), "$id.pdf")
+	fun dir(ctx: Context) = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Margin/Notebook").apply { mkdirs() }
+	private fun safe(s: String) = s.replace(Regex("[^\\p{L}\\p{N} ._()-]"), "_").trim().trim('.').take(100).ifBlank { "Notebook" }
+	@Synchronized fun file(ctx: Context, id: String): File {
+		val legacy = File(File(ctx.filesDir, "notebooks"), "$id.pdf")
+		val nb = Store.notebooks(ctx).firstOrNull { it.id == id } ?: return legacy
+		val base = dir(ctx)
+		if (nb.path.isNotBlank()) return File(base, nb.path)
+		val folder = if (nb.folder.isNotBlank()) File(base, safe(nb.folder)) else if (nb.subject) File(base, safe(nb.name)) else base
+		folder.mkdirs()
+		val name = safe(nb.name.removeSuffix(".pdf"))
+		var dest = File(folder, "$name.pdf")
+		if (dest.exists()) dest = File(folder, "$name-$id.pdf")
+		if (legacy.exists()) {
+			try {
+				val tmp = File(folder, ".$id.migrate")
+				legacy.copyTo(tmp, true)
+				if (tmp.length() != legacy.length() || !tmp.renameTo(dest)) return legacy
+			} catch (_: Throwable) { return legacy }
+		}
+		nb.path = dest.relativeTo(base).path
+		Store.putNotebook(ctx, nb)
+		return dest
+	}
 	fun uri(ctx: Context, id: String): Uri = Uri.fromFile(file(ctx, id))
+
+	/** A user-selected SAF parent. The working PDFs remain local for safe MuPDF edits. */
+	fun setPublicFolder(ctx: Context, tree: Uri) {
+		ctx.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+		ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE).edit().clear().putString("tree",tree.toString()).apply()
+	}
+	fun hasPublicFolder(ctx: Context) = ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE).contains("tree")
+	@Synchronized fun syncPublic(ctx: Context, id: String) {
+		val prefs = ctx.getSharedPreferences("notebook_public",Context.MODE_PRIVATE)
+		val tree = prefs.getString("tree",null)?.let { Uri.parse(it) } ?: return
+		val cr = ctx.contentResolver
+		val src = file(ctx,id)
+		if (!src.exists()) throw java.io.IOException("Notebook file missing")
+		fun childDir(parent: Uri, name: String): Uri {
+			val parentId=android.provider.DocumentsContract.getDocumentId(parent)
+			val children=android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree,parentId)
+			val cols=arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+			cr.query(children,cols,null,null,null)?.use { cursor ->
+				while (cursor.moveToNext()) if (cursor.getString(1)==name && cursor.getString(2)==android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+					return android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,cursor.getString(0))
+			}
+			return android.provider.DocumentsContract.createDocument(cr,parent,android.provider.DocumentsContract.Document.MIME_TYPE_DIR,name) ?: throw java.io.IOException("Cannot create folder $name")
+		}
+		var target=prefs.getString("file:$id",null)?.let { Uri.parse(it) }
+		if (target==null) {
+			var folder=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,android.provider.DocumentsContract.getTreeDocumentId(tree))
+			folder=childDir(childDir(folder,"Margin"),"Notebook")
+			val nb=Store.notebooks(ctx).firstOrNull { it.id==id }
+			val subject=nb?.folder.orEmpty().ifBlank { if (nb?.subject==true) nb.name else "" }
+			if(subject.isNotBlank()) folder=childDir(folder,safe(subject))
+			target=android.provider.DocumentsContract.createDocument(cr,folder,"application/pdf",src.name) ?: throw java.io.IOException("Cannot create notebook PDF")
+			prefs.edit().putString("file:$id",target.toString()).apply()
+		}
+		val dest=target ?: throw java.io.IOException("No destination")
+		cr.openOutputStream(dest,"wt")?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: throw java.io.IOException("Cannot write notebook PDF")
+	}
 
 	private fun f(x: Float) = String.format(Locale.US, "%.2f", x)
 
@@ -69,6 +126,7 @@ object Notebooks {
 	/** Makes a new notebook file with one page. */
 	fun create(ctx: Context, id: String, kind: Int) {
 		val out = file(ctx, id)
+		out.parentFile?.mkdirs()
 		val doc = PDFDocument()
 		try {
 			doc.insertPage(-1, newPage(doc, kind))

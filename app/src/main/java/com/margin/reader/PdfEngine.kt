@@ -775,7 +775,7 @@ class PdfEngine(private val ctx: Context) {
 		val isAttachment: Boolean get() = type == PDFAnnotation.TYPE_FILE_ATTACHMENT
 		val isShape: Boolean get() = type == PDFAnnotation.TYPE_SQUARE || type == PDFAnnotation.TYPE_CIRCLE || type == PDFAnnotation.TYPE_LINE
 		/** Things that can be dragged to another place. */
-		val movable: Boolean get() = isNote || isObj || isAttachment || isShape || isInk
+		val movable: Boolean get() = obj?.locked != true && (isNote || isObj || isAttachment || isShape || isInk)
 		/** Pen strokes and shapes can be made larger or smaller with a corner handle. */
 		val resizable: Boolean get() = isInk || isNote || type == PDFAnnotation.TYPE_SQUARE || type == PDFAnnotation.TYPE_CIRCLE || type == PDFAnnotation.TYPE_LINE
 		/** Where the text of a note lives (sticky note, highlight, callout…). */
@@ -985,7 +985,7 @@ class PdfEngine(private val ctx: Context) {
 	fun addNote(page: Int, x: Float, y: Float, rgb: Int, text: String, st: TextStyle, icon: String, pics: List<ByteArray>,
 		ex: Extras? = null, onDone: (List<Annot>?, Int) -> Unit) = edit(page, "Note", onDone) { pg ->
 		val a = pg.createAnnotation(PDFAnnotation.TYPE_TEXT)
-		a.setRect(Rect(x, y, x + 20f, y + 20f))
+		a.setRect(Rect(x, y, x + 40f, y + 40f))
 		try { a.setIcon(icon) } catch (_: Throwable) { }
 		a.setColor(rgbFloats(rgb))
 		writeText(a, text, st)
@@ -1087,6 +1087,13 @@ class PdfEngine(private val ctx: Context) {
 		val a = pg.createAnnotation(wantType(o))
 		addPics(a, pics)
 		applyExtras(a, ex)
+		writeObj(pg, a, o)
+	}
+
+	fun duplicateObj(page: Int, id: Int, o: Obj, onDone: (List<Annot>?, Int) -> Unit) = edit(page, "Duplicate", onDone) { pg ->
+		val old = findAnnot(pg, id) ?: throw IllegalStateException("annotation not found")
+		val a = pg.createAnnotation(wantType(o))
+		copyPics(old, a); copyKeys(old, a)
 		writeObj(pg, a, o)
 	}
 
@@ -1197,6 +1204,7 @@ class PdfEngine(private val ctx: Context) {
 		val o = r0?.obj
 		var nid = id
 		if (o != null) {
+			if (o.locked) return@edit id
 			o.box.offset(dx, dy)
 			// A curved line keeps its shape: its bend moves half as far as the box (the tip stays).
 			if (!o.cx.isNaN()) { o.cx += dx / 2f; o.cy += dy / 2f }
@@ -1446,7 +1454,9 @@ class PdfEngine(private val ctx: Context) {
 
 	private fun filtered(p: Page): DisplayList? {
 		val pg = p as? PDFPage ?: return null
-		if (calloutMode == 0 && skipIds.isEmpty()) return null
+		if (calloutMode == 0 && skipIds.isEmpty() && !(pg.annotations ?: emptyArray()).any { a ->
+			a.type == PDFAnnotation.TYPE_FREE_TEXT && (Obj.parse(str(a.getObject(), Obj.KEY), "")?.mode ?: 0) in 1..2
+		}) return null
 		val dl = DisplayList(pg.bounds)
 		val dev = com.artifex.mupdf.fitz.DisplayListDevice(dl)
 		val id = Matrix.Identity()
@@ -1456,9 +1466,9 @@ class PdfEngine(private val ctx: Context) {
 				try {
 					if (a.type == PDFAnnotation.TYPE_POPUP || (a.flags and (PDFAnnotation.IS_HIDDEN or PDFAnnotation.IS_NO_VIEW)) != 0) continue
 					if (idOf(a) in skipIds) continue
-					if (calloutMode != 0 && a.type == PDFAnnotation.TYPE_FREE_TEXT) {
-						val js = str(a.getObject(), Obj.KEY)
-						if (js != null && Obj.parse(js, "")?.kind == Obj.CALLOUT) continue
+					if (a.type == PDFAnnotation.TYPE_FREE_TEXT) {
+						val o = Obj.parse(str(a.getObject(), Obj.KEY), "")
+						if (o?.kind == Obj.CALLOUT && (calloutMode != 0 || o.mode in 1..2)) continue
 					}
 					a.run(dev, id, null)
 				} catch (_: Throwable) { }
