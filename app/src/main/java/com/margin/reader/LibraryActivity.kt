@@ -375,7 +375,7 @@ class LibraryActivity : Activity() {
 		controls.addView(gridButton)
 		controls.addView(listButton)
 		box.addView(controls, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply {
-			topMargin = Ui.dp(this, 3f)
+			topMargin = Ui.dp(this@LibraryActivity, 3f)
 			bottomMargin = Ui.dp(this, 7f)
 		})
 
@@ -406,7 +406,7 @@ class LibraryActivity : Activity() {
 			box.addView(grid, Ui.lp(Ui.MATCH, 0, 1f))
 		} else {
 			val rows = ListView(this).apply {
-				divider = Ui.line(this@LibraryActivity)
+				divider = Ui.round(Ui.LINE, 0f)
 				dividerHeight = Ui.dp(this@LibraryActivity, 1f)
 				selector = Ui.ripple(null)
 				setPadding(0, Ui.dp(this@LibraryActivity, 4f), 0, Ui.dp(this@LibraryActivity, 16f))
