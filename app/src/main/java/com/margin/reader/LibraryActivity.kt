@@ -58,8 +58,11 @@ class LibraryActivity : Activity() {
 	private lateinit var cont: LinearLayout
 	private lateinit var tabViews: List<TextView>
 	private lateinit var body: FrameLayout
+	private lateinit var summary: LinearLayout
 	private var tab = 0
 	private var filter = ""
+	private var gridLayout = true
+	private var sortByName = false
 
 	/* Folders tab: the folder being browsed (null = list of added folders). */
 	private var folder: FolderRef? = null
@@ -113,66 +116,121 @@ class LibraryActivity : Activity() {
 
 	private fun buildUi() {
 		val c = this
-		val root = FrameLayout(c).apply { fitsSystemWindows = true; setBackgroundColor(Ui.GROUND) }
-		val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c, 20f), Ui.dp(c, 18f), Ui.dp(c, 20f), 0) }
+		val compact = resources.configuration.smallestScreenWidthDp < 600
+		val navWidth = Ui.dp(c, if (compact) 76f else 204f)
+		val root = LinearLayout(c).apply {
+			orientation = LinearLayout.HORIZONTAL
+			fitsSystemWindows = true
+			setBackgroundColor(Ui.GROUND)
+		}
 
+		// Persistent left navigation: a compact rail on phones, labelled sidebar on tablets.
+		val sidebar = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(Ui.dp(c, 7f), Ui.dp(c, 16f), Ui.dp(c, 7f), Ui.dp(c, 12f))
+			setBackgroundColor(Ui.PANEL)
+		}
+		val brand = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			gravity = Gravity.CENTER
+			setPadding(0, 0, 0, Ui.dp(c, 18f))
+		}
+		brand.addView(Ui.text(c, "M", 22f, Color.WHITE, Ui.SERIF).apply {
+			gravity = Gravity.CENTER
+			background = Ui.round(Ui.INK, Ui.dpf(c, 12f))
+		}, LinearLayout.LayoutParams(Ui.dp(c, 42f), Ui.dp(c, 42f)))
+		if (!compact) {
+			brand.addView(Ui.text(c, "Margin", 18f, Ui.INK, Ui.SANS_MEDIUM).apply {
+				setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 2f))
+			})
+			brand.addView(Ui.text(c, "Reading space", 11f, Ui.MUTED))
+		}
+		sidebar.addView(brand)
+
+		val names = mapOf(T_RECENT to "Recent", T_ALL to "All documents", T_FAV to "Starred", T_FOLDERS to "Folders", T_SUBJECTS to "Subjects")
+		val glyphs = mapOf(T_RECENT to "◷", T_ALL to "▦", T_FAV to "☆", T_FOLDERS to "▤", T_SUBJECTS to "⌘")
+		tabViews = TAB_ORDER.map { i ->
+			Ui.text(c, if (compact) (glyphs[i] ?: "•") + "\n" + (names[i] ?: "") else (glyphs[i] ?: "•") + "   " + (names[i] ?: ""),
+				if (compact) 10.5f else 14f, Ui.MUTED, Ui.SANS_MEDIUM).apply {
+				gravity = if (compact) Gravity.CENTER else Gravity.CENTER_VERTICAL
+				setPadding(Ui.dp(c, if (compact) 3f else 14f), Ui.dp(c, 11f), Ui.dp(c, 8f), Ui.dp(c, 11f))
+				minHeight = Ui.dp(c, if (compact) 60f else 48f)
+				contentDescription = names[i]
+				background = Ui.ripple(Ui.round(Color.TRANSPARENT, Ui.dpf(c, 12f)), Ui.dpf(c, 12f))
+				isClickable = true
+				setOnClickListener { setTab(i) }
+			}
+		}
+		for (t in tabViews) sidebar.addView(t, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply {
+			bottomMargin = Ui.dp(c, 5f)
+		})
+		sidebar.addView(View(c), Ui.lp(Ui.MATCH, 0, 1f))
+		if (!compact) sidebar.addView(Ui.text(c, "ACADEMIC READING", 9.5f, Ui.MUTED, Ui.SANS_MEDIUM).apply {
+			gravity = Gravity.CENTER
+			setPadding(0, Ui.dp(c, 8f), 0, Ui.dp(c, 8f))
+		})
+		root.addView(sidebar, LinearLayout.LayoutParams(navWidth, Ui.MATCH))
+
+		val content = LinearLayout(c).apply {
+			orientation = LinearLayout.VERTICAL
+			setPadding(Ui.dp(c, if (compact) 16f else 26f), Ui.dp(c, 20f), Ui.dp(c, if (compact) 16f else 26f), 0)
+		}
 		val head = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-		head.addView(Ui.text(c, "Library", 32f, Ui.INK, Ui.SERIF), Ui.lp(0, Ui.WRAP, 1f))
+		val heading = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		heading.addView(Ui.text(c, "Your library", 27f, Ui.INK, Ui.SERIF))
+		heading.addView(Ui.text(c, "Your documents, notes and research.", 12.5f, Ui.MUTED).apply {
+			setPadding(0, Ui.dp(c, 4f), 0, 0)
+		})
+		head.addView(heading, Ui.lp(0, Ui.WRAP, 1f))
 		head.addView(Ui.icon(c, R.drawable.ic_refresh) { updateLibrary(false) }.apply { contentDescription = "Update library" })
 		head.addView(Ui.icon(c, R.drawable.ic_settings) { startActivity(Intent(c, SettingsActivity::class.java)) })
-		col.addView(head)
+		content.addView(head)
+
+		val searchRow = LinearLayout(c).apply {
+			orientation = LinearLayout.HORIZONTAL
+			gravity = Gravity.CENTER_VERTICAL
+		}
 		search = EditText(c).apply {
 			hint = "Search your PDFs"
 			setSingleLine()
-			textSize = 15f
+			textSize = 14.5f
 			setTextColor(Ui.INK)
 			background = Ui.round(Ui.PANEL, Ui.dpf(c, 12f), Ui.dp(c, 1f), Ui.LINE)
-			setPadding(Ui.dp(c, 14f), Ui.dp(c, 10f), Ui.dp(c, 14f), Ui.dp(c, 10f))
+			setPadding(Ui.dp(c, 13f), Ui.dp(c, 10f), Ui.dp(c, 10f), Ui.dp(c, 10f))
 			setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0)
-			compoundDrawablePadding = Ui.dp(c, 10f)
+			compoundDrawablePadding = Ui.dp(c, 9f)
 			addTextChangedListener(object : TextWatcher {
 				override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
 				override fun onTextChanged(s: CharSequence?, a: Int, b: Int, d: Int) {}
 				override fun afterTextChanged(s: Editable?) { filter = s?.toString()?.trim() ?: ""; showBody() }
 			})
 		}
-		col.addView(search, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 14f) })
+		searchRow.addView(search, LinearLayout.LayoutParams(0, Ui.WRAP, 1f))
+		searchRow.addView(Ui.button(c, "Import PDF", true) { pickPdf() }, LinearLayout.LayoutParams(Ui.WRAP, Ui.dp(c, 44f)).apply {
+			leftMargin = Ui.dp(c, 9f)
+		})
+		content.addView(searchRow, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 16f) })
+
+		summary = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
+		content.addView(summary, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 14f) })
 
 		cont = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-		col.addView(cont, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 16f) })
+		content.addView(cont, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply { topMargin = Ui.dp(c, 14f) })
 
-		val tabs = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
-		val names = mapOf(T_RECENT to "Recent", T_ALL to "All", T_FAV to "Favourites", T_FOLDERS to "Folders", T_SUBJECTS to "Subjects")
-		tabViews = TAB_ORDER.map { i ->
-			Ui.text(c, names[i] ?: "", 15f, Ui.MUTED, Ui.SANS_MEDIUM).apply {
-				setPadding(0, Ui.dp(c, 14f), Ui.dp(c, 22f), Ui.dp(c, 10f))
-				isClickable = true
-				setOnClickListener { setTab(i) }
-			}
-		}
-		for (t in tabViews) tabs.addView(t)
-		col.addView(android.widget.HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(tabs) })
-		col.addView(Ui.line(c))
+		val libraryHead = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+		libraryHead.addView(Ui.text(c, "Library", 19f, Ui.INK, Ui.SANS_MEDIUM), Ui.lp(0, Ui.WRAP, 1f))
+		libraryHead.addView(Ui.button(c, "+ Folder", false) { pickFolder() }, LinearLayout.LayoutParams(Ui.WRAP, Ui.dp(c, 38f)))
+		content.addView(libraryHead, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply {
+			topMargin = Ui.dp(c, 17f)
+			bottomMargin = Ui.dp(c, 4f)
+		})
 
 		body = FrameLayout(c)
-		col.addView(body, Ui.lp(Ui.MATCH, 0, 1f))
-		root.addView(col, Ui.flp(Ui.MATCH, Ui.MATCH, Gravity.NO_GRAVITY))
-
-		val open = LinearLayout(c).apply {
-			orientation = LinearLayout.HORIZONTAL
-			gravity = Gravity.CENTER_VERTICAL
-			background = Ui.ripple(Ui.round(Ui.ACCENT, Ui.dpf(c, 26f)), Ui.dpf(c, 26f))
-			setPadding(Ui.dp(c, 18f), 0, Ui.dp(c, 22f), 0)
-			elevation = Ui.dpf(c, 3f)
-			addView(ImageView(c).apply { setImageResource(R.drawable.ic_open) }, LinearLayout.LayoutParams(Ui.dp(c, 24f), Ui.dp(c, 24f)).apply { rightMargin = Ui.dp(c, 8f) })
-			addView(Ui.text(c, "Open PDF", 15f, Color.WHITE, Ui.SANS_MEDIUM))
-			isClickable = true
-			setOnClickListener { pickPdf() }
-		}
-		root.addView(open, FrameLayout.LayoutParams(Ui.WRAP, Ui.dp(c, 52f), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, Ui.dp(c, 20f), Ui.dp(c, 20f)) })
-
+		content.addView(body, Ui.lp(Ui.MATCH, 0, 1f))
+		root.addView(content, Ui.lp(0, Ui.MATCH, 1f))
 		setContentView(root)
 		window.statusBarColor = Ui.GROUND
+		window.navigationBarColor = Ui.GROUND
 	}
 
 	private fun setTab(i: Int) {
@@ -184,8 +242,36 @@ class LibraryActivity : Activity() {
 	}
 
 	private fun refresh() {
+		showSummary()
 		showContinue()
 		showBody()
+	}
+
+	private fun showSummary() {
+		summary.removeAllViews()
+		val books = Store.books(this)
+		val folderNames = books.map { Shelf.folderOf(it) }.filter { it.isNotEmpty() } +
+			Store.folders(this).map { it.name }
+		val values = listOf(
+			Triple("Documents", books.size.toString(), "▤"),
+			Triple("Folders", folderNames.distinct().size.toString(), "▣"),
+			Triple("Annotations", books.sumBy { it.notes }.toString(), "✎")
+		)
+		for ((index, value) in values.withIndex()) {
+			val card = LinearLayout(this).apply {
+				orientation = LinearLayout.VERTICAL
+				background = Ui.round(Ui.PANEL, Ui.dpf(this@LibraryActivity, 12f), Ui.dp(this@LibraryActivity, 1f), Ui.LINE)
+				setPadding(Ui.dp(this@LibraryActivity, 11f), Ui.dp(this@LibraryActivity, 10f), Ui.dp(this@LibraryActivity, 8f), Ui.dp(this@LibraryActivity, 10f))
+			}
+			card.addView(Ui.text(this, value.third, 15f, Ui.ACCENT, Ui.SANS_MEDIUM))
+			card.addView(Ui.text(this, value.second, 20f, Ui.INK, Ui.SANS_MEDIUM).apply {
+				setPadding(0, Ui.dp(this@LibraryActivity, 3f), 0, 0)
+			})
+			card.addView(Ui.text(this, value.first, 10.5f, Ui.MUTED))
+			summary.addView(card, LinearLayout.LayoutParams(0, Ui.WRAP, 1f).apply {
+				if (index < values.lastIndex) rightMargin = Ui.dp(this@LibraryActivity, 8f)
+			})
+		}
 	}
 
 	/* ---------- Continue reading ---------- */
@@ -225,15 +311,18 @@ class LibraryActivity : Activity() {
 		for ((i, t) in tabViews.withIndex()) {
 			val on = TAB_ORDER[i] == tab
 			t.setTextColor(if (on) Ui.ACCENT else Ui.MUTED)
-			t.paintFlags = if (on) t.paintFlags or Paint.UNDERLINE_TEXT_FLAG else t.paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
+			t.background = Ui.ripple(
+				Ui.round(if (on) Ui.ACCENT_SOFT else Color.TRANSPARENT, Ui.dpf(this, 12f)),
+				Ui.dpf(this, 12f)
+			)
 		}
 		body.removeAllViews()
 		val all = Store.books(this).toList()
 		val g = group
 		when {
-			tab == T_RECENT -> showGrid(Store.recent(this).filter { it.opened > 0 }, "Your PDFs will show here. Tap Open PDF to start, or ↻ to find the PDFs on this tablet.")
-			tab == T_FAV -> showGrid(Store.recent(this).filter { it.fav }, "No favourites yet. Long-press a PDF and choose Add to Favourites.")
-			tab == T_ALL -> showGrid(all.sortedBy { Files.prettyName(it.name).lowercase() }, "No PDFs yet. Tap ↻ to find the PDFs on this tablet.")
+			tab == T_RECENT -> showGrid(Store.recent(this).filter { it.opened > 0 }, "Your PDFs will show here. Tap Import PDF to start, or ↻ to find PDFs on this tablet.")
+			tab == T_FAV -> showGrid(Store.recent(this).filter { it.fav }, "No starred documents yet. Long-press a PDF to add it.")
+			tab == T_ALL -> showGrid(all.sortedBy { Files.prettyName(it.name).lowercase() }, "No PDFs yet. Tap ↻ to find PDFs on this tablet.")
 			tab == T_FOLDERS && folder != null -> showFolders()
 			filter.isNotEmpty() && (tab == T_FOLDERS || tab == T_SUBJECTS) && g == null -> showGrid(all.sortedBy { it.name.lowercase() }, "")
 			tab == T_FOLDERS && g != null -> showGrid(all.filter { (Shelf.folderOf(it).ifEmpty { OTHER_PLACES }) == g }.sortedBy { it.name.lowercase() }, "This folder is empty now.", g)
@@ -246,35 +335,129 @@ class LibraryActivity : Activity() {
 	private val OTHER_PLACES = "Other places"
 
 	private fun showGrid(all: List<Book>, emptyText: String, title: String? = null) {
-		val list = if (filter.isNotEmpty()) all.filter { it.name.contains(filter, true) } else all
+		val filtered = if (filter.isNotEmpty()) all.filter { it.name.contains(filter, true) } else all
+		val list = if (sortByName) filtered.sortedBy { Files.prettyName(it.name).lowercase() } else filtered
 		val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-		body.addView(box)
+		body.addView(box, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
 		if (title != null) box.addView(Sheets.row(this, R.drawable.ic_up, title + "  ·  " + list.size) { group = null; showBody() })
+
+		val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+		controls.addView(Ui.text(this, list.size.toString() + (if (list.size == 1) " document" else " documents"), 12.5f, Ui.MUTED),
+			Ui.lp(0, Ui.WRAP, 1f))
+		val sortButton = Ui.text(this, if (sortByName) "Name A–Z" else "Recent first", 11.5f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
+			setPadding(Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 8f), Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 8f))
+			background = Ui.ripple(Ui.round(Ui.PANEL, Ui.dpf(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 1f), Ui.LINE), Ui.dpf(this@LibraryActivity, 9f))
+			setOnClickListener {
+				val menu = PopupMenu(this@LibraryActivity, this)
+				menu.menu.add("Recently opened")
+				menu.menu.add("Name A–Z")
+				menu.setOnMenuItemClickListener { item ->
+					sortByName = item.title.toString().startsWith("Name")
+					showBody()
+					true
+				}
+				menu.show()
+			}
+		}
+		controls.addView(sortButton)
+		val gridButton = Ui.text(this, "▦", 19f, if (gridLayout) Ui.ACCENT else Ui.MUTED).apply {
+			gravity = Gravity.CENTER
+			contentDescription = "Grid view"
+			setPadding(Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 5f), Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 5f))
+			setOnClickListener { gridLayout = true; showBody() }
+		}
+		val listButton = Ui.text(this, "☰", 18f, if (!gridLayout) Ui.ACCENT else Ui.MUTED).apply {
+			gravity = Gravity.CENTER
+			contentDescription = "List view"
+			setPadding(Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 5f), Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 5f))
+			setOnClickListener { gridLayout = false; showBody() }
+		}
+		controls.addView(gridButton)
+		controls.addView(listButton)
+		box.addView(controls, LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP).apply {
+			topMargin = Ui.dp(this, 3f)
+			bottomMargin = Ui.dp(this, 7f)
+		})
+
 		if (list.isEmpty()) {
 			box.addView(empty(if (filter.isNotEmpty()) "Nothing matches “$filter”." else emptyText))
 			return
 		}
-		val c = this
-		val grid = GridView(c).apply {
-			numColumns = GridView.AUTO_FIT
-			columnWidth = Ui.dp(c, 140f)
-			stretchMode = GridView.STRETCH_COLUMN_WIDTH
-			horizontalSpacing = Ui.dp(c, 14f)
-			verticalSpacing = Ui.dp(c, 18f)
-			setPadding(0, Ui.dp(c, 16f), 0, Ui.dp(c, 90f))
-			clipToPadding = false
-			selector = Ui.ripple(null)
-			isVerticalScrollBarEnabled = false
+		if (gridLayout) {
+			val grid = GridView(this).apply {
+				numColumns = GridView.AUTO_FIT
+				columnWidth = Ui.dp(this@LibraryActivity, 112f)
+				stretchMode = GridView.STRETCH_COLUMN_WIDTH
+				horizontalSpacing = Ui.dp(this@LibraryActivity, 14f)
+				verticalSpacing = Ui.dp(this@LibraryActivity, 18f)
+				setPadding(0, Ui.dp(this@LibraryActivity, 12f), 0, Ui.dp(this@LibraryActivity, 18f))
+				clipToPadding = false
+				selector = Ui.ripple(null)
+				isVerticalScrollBarEnabled = false
+			}
+			grid.adapter = object : BaseAdapter() {
+				override fun getCount() = list.size
+				override fun getItem(p: Int) = list[p]
+				override fun getItemId(p: Int) = p.toLong()
+				override fun getView(p: Int, cv: View?, parent: ViewGroup?): View = bookCard(list[p], cv, parent)
+			}
+			grid.setOnItemClickListener { _, _, p, _ -> openBook(list[p]) }
+			grid.setOnItemLongClickListener { _, v, p, _ -> bookMenu(v, list[p]); true }
+			box.addView(grid, Ui.lp(Ui.MATCH, 0, 1f))
+		} else {
+			val rows = ListView(this).apply {
+				divider = Ui.line(this@LibraryActivity)
+				dividerHeight = Ui.dp(this@LibraryActivity, 1f)
+				selector = Ui.ripple(null)
+				setPadding(0, Ui.dp(this@LibraryActivity, 4f), 0, Ui.dp(this@LibraryActivity, 16f))
+				clipToPadding = false
+				isVerticalScrollBarEnabled = false
+			}
+			rows.adapter = object : BaseAdapter() {
+				override fun getCount() = list.size
+				override fun getItem(p: Int) = list[p]
+				override fun getItemId(p: Int) = p.toLong()
+				override fun getView(p: Int, cv: View?, parent: ViewGroup?): View = bookRow(list[p], cv, parent)
+			}
+			rows.setOnItemClickListener { _, _, p, _ -> openBook(list[p]) }
+			rows.setOnItemLongClickListener { _, v, p, _ -> bookMenu(v, list[p]); true }
+			box.addView(rows, Ui.lp(Ui.MATCH, 0, 1f))
 		}
-		grid.adapter = object : BaseAdapter() {
-			override fun getCount() = list.size
-			override fun getItem(p: Int) = list[p]
-			override fun getItemId(p: Int) = p.toLong()
-			override fun getView(p: Int, cv: View?, parent: ViewGroup?): View = bookCard(list[p], cv, parent)
+	}
+
+	private fun bookRow(b: Book, cv: View?, parent: ViewGroup?): View {
+		val row = (cv as? LinearLayout) ?: LinearLayout(this).apply {
+			orientation = LinearLayout.HORIZONTAL
+			gravity = Gravity.CENTER_VERTICAL
+			background = Ui.ripple(null)
+			setPadding(Ui.dp(this@LibraryActivity, 4f), Ui.dp(this@LibraryActivity, 8f), Ui.dp(this@LibraryActivity, 8f), Ui.dp(this@LibraryActivity, 8f))
+			val cover = ImageView(this@LibraryActivity).apply {
+				scaleType = ImageView.ScaleType.CENTER_CROP
+				background = Ui.round(Color.WHITE, Ui.dpf(this@LibraryActivity, 5f), Ui.dp(this@LibraryActivity, 1f), Ui.LINE)
+			}
+			addView(cover, LinearLayout.LayoutParams(Ui.dp(this@LibraryActivity, 48f), Ui.dp(this@LibraryActivity, 64f)).apply {
+				rightMargin = Ui.dp(this@LibraryActivity, 12f)
+			})
+			val details = LinearLayout(this@LibraryActivity).apply { orientation = LinearLayout.VERTICAL }
+			details.addView(Ui.text(this@LibraryActivity, "", 14f, Ui.INK, Ui.SANS_MEDIUM).apply { maxLines = 2 })
+			details.addView(Ui.text(this@LibraryActivity, "", 11.5f, Ui.MUTED).apply { setPadding(0, Ui.dp(this@LibraryActivity, 4f), 0, 0) })
+			details.addView(ProgressLine(this@LibraryActivity, 0f), LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this@LibraryActivity, 3f)).apply {
+				topMargin = Ui.dp(this@LibraryActivity, 7f)
+			})
+			addView(details, Ui.lp(0, Ui.WRAP, 1f))
+			addView(Ui.text(this@LibraryActivity, "›", 24f, Ui.MUTED))
+			layoutParams = AbsListView.LayoutParams(Ui.MATCH, Ui.WRAP)
 		}
-		grid.setOnItemClickListener { _, _, p, _ -> openBook(list[p]) }
-		grid.setOnItemLongClickListener { _, v, p, _ -> bookMenu(v, list[p]); true }
-		box.addView(grid, Ui.lp(Ui.MATCH, 0, 1f))
+		val cover = row.getChildAt(0) as ImageView
+		val details = row.getChildAt(1) as LinearLayout
+		(details.getChildAt(0) as TextView).text = Files.prettyName(b.name)
+		var meta = if (b.pages > 0) Math.round(b.progress * 100).toString() + "% read" else "PDF"
+		if (b.notes > 0) meta += " · " + b.notes + (if (b.notes == 1) " annotation" else " annotations")
+		(details.getChildAt(1) as TextView).text = meta
+		(details.getChildAt(2) as ProgressLine).set(b.progress)
+		loadThumb(b.key, cover)
+		prepare(b)
+		return row
 	}
 
 	private fun bookCard(b: Book, cv: View?, parent: ViewGroup?): View {
