@@ -1,0 +1,9 @@
+Phase 37–44 environment preflight
+openjdk version "21.0.13.1" 2026-11-17
+OpenJDK Runtime Environment (build 21.0.13.1+2-1-deb13u1-Debian)
+OpenJDK 64-Bit Server VM (build 21.0.13.1+2-1-deb13u1-Debian, mixed mode, sharing)
+Gradle: unavailable
+Kotlin: unavailable
+ANDROID_HOME: unset
+ANDROID_SDK_ROOT: unset
+Previous wrapper attempt (baseline) could not download Gradle 8.7; no compilation or APK produced for this candidate.

@@ -232,9 +232,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private var inlineMaxW = 200f
 	private var keyboard = 0
 	private var placeKind = ""
-	private var pendingCallout: Triple<Doc, Int, Pair<Float, Float>>? = null
-	private var pendingCalloutNote: PdfEngine.Annot? = null
-	private var pendingAnchor: Triple<Doc, Int, PdfEngine.Annot>? = null
 	/** Points → pixels in the note editor and the note card. */
 	private val panelK: Float get() = Ui.dpf(this, 1f) * 1.4f
 
@@ -277,7 +274,11 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			updateSelBar()
 		}
 		// The bottom bar may have been arranged in Settings.
-		if (Store.mainBar(this) != dockIds) { buildDock(); fillToolStrip() }
+		if (Store.mainBar(this) != dockIds) buildDock()
+		mainPages.inputMode = Store.inputMode(this)
+		mainPages.notebookGesture = Store.notebookGesture(this); notePages.inputMode = Store.inputMode(this); notePages.notebookGesture = Store.notebookGesture(this)
+		mainPages.lCaptureEnabled=Store.lCapture(this); notePages.lCaptureEnabled=Store.lCapture(this)
+		fillToolStrip()
 		mainPages.marginHighlight = Store.marginHighlight(this)
 		if (Store.sliderVertical(this) != slider.vertical) placeSlider()
 		val floating = Store.notebookFloating(this)
@@ -305,10 +306,14 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 		pages = PageScrollView(c)
 		mainPages = pages
+		mainPages.inputMode = Store.inputMode(this)
+		mainPages.notebookGesture = Store.notebookGesture(this)
 		pages.listener = Router(pages)
+		pages.onNotebookGesture = { toggleNotebook() }
+		pages.lCaptureEnabled=Store.lCapture(this); pages.onLCapture={ capture(it) }
 		pages.onTouchStart = {
 			focusPane(false)
-			if (notesOpen() && noteFloat && Store.notebookAutoHide(this)) hideNotebook()
+			if (notesOpen() && effectiveNoteFloat() && Store.notebookAutoHide(this)) hideNotebook()
 		}
 		root.addView(pages, Ui.flp(Ui.MATCH, Ui.MATCH, Gravity.NO_GRAVITY))
 		pages.onFrame = { if (inline != null && pages === mainPages) layoutInline() }
@@ -342,6 +347,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				val lp = mainPages.layoutParams
 				if (lp.height != inner) { lp.height = inner; mainPages.layoutParams = lp }
 			}
+			if (root.width > 0 && (toolbarWidth != root.width || toolbarHeight != root.height)) { toolbarWidth = root.width; toolbarHeight=root.height; buildDock(); fillToolStrip() }
+			if (toolStrip.visibility==View.VISIBLE) placeToolPalette()
 			placeNotebookPane()
 			if (k != keyboard) { keyboard = k; onKeyboard() }
 			if (slider.vertical) sliderMargins()
@@ -393,11 +400,14 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		slider.listener = this
 		bottomBar.addView(slider, Ui.lp(Ui.MATCH, Ui.dp(c, 46f)))
 		toolStrip = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE; minimumHeight = Ui.dp(c, 48f) }
-		bottomBar.addView(toolStrip, Ui.lp(Ui.MATCH, Ui.WRAP))
+		// The active-tool palette is an independent rounded overlay, not a third bottom bar.
 		dock = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(Ui.dp(c, 8f), 0, Ui.dp(c, 8f), Ui.dp(c, 4f)) }
 		buildDock()
 		bottomBar.addView(dock, Ui.lp(Ui.MATCH, Ui.WRAP))
 		root.addView(bottomBar, Ui.flp(Ui.MATCH, Ui.WRAP, Gravity.BOTTOM))
+		root.addView(toolStrip, Ui.flp(Ui.WRAP, Ui.WRAP, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+		toolStrip.background = FloatingWindow.background(c)
+		toolStrip.elevation = Ui.dpf(c, 5f)
 		if (Store.sliderVertical(c)) root.post { placeSlider() }
 
 		// Side panel.
@@ -462,6 +472,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 		}
 		editorTitle = Ui.text(c, "Note", 13f, Ui.MUTED, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 2f), 0, 0, Ui.dp(c, 6f)) }
+		editorGroups = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 		editorTools = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 		editorExtra = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
 		editorPics = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL }
@@ -474,6 +485,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			visibility = View.GONE
 			isClickable = true
 			addView(editorTitle)
+			addView(editorGroups, Ui.lp(Ui.MATCH, Ui.WRAP))
 			addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(editorTools) }, Ui.lp(Ui.MATCH, Ui.WRAP))
 			addView(editorExtra, Ui.lp(Ui.MATCH, Ui.WRAP))
 			addView(editorText, Ui.lp(Ui.MATCH, Ui.WRAP))
@@ -1132,8 +1144,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	override fun onStroke(page: Int, stroke: FloatArray, highlighter: Boolean) {
 		val d = cur ?: return
 		if (tool == Tool.MASK) d.engine?.addInk(page, stroke, Color.BLACK, 18f, 1f) { list, _ -> edited(d, page, list, "Mask added (not redaction)") }
-		else if (highlighter) d.engine?.addInk(page, stroke, colourFor("hpen"), 12f, 0.35f) { list, _ -> edited(d, page, list, null) }
-		else d.engine?.addInk(page, stroke, colourFor("pen"), if (Store.penWide(this)) 4f else 1.5f, 1f) { list, _ -> edited(d, page, list, null) }
+		else if (highlighter) d.engine?.addInk(page, stroke, colourFor("hpen"), Store.inkWidth(this,"hpen"), Store.inkOpacity(this,"hpen")) { list, _ -> edited(d, page, list, null) }
+		else d.engine?.addInk(page, stroke, colourFor("pen"), Store.inkWidth(this,"pen"), Store.inkOpacity(this,"pen")) { list, _ -> edited(d, page, list, null) }
 	}
 
 	override fun onShape(page: Int, kind: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
@@ -1167,6 +1179,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	override fun onObjChange(page: Int, id: Int, o: Obj) {
+		if(o.kind==Obj.CALLOUT) return
 		val d = cur ?: return
 		if (o.kind == Obj.STAMP) Store.setStampH(this, o.box.height())
 		d.engine?.updateObj(page, id, o) { list, nid -> edited(d, page, list, null, { n -> if (n != 0 && n != id) pages.selectAnnotById(page, n) }, nid) }
@@ -1296,12 +1309,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun setTool(t: Tool, keep: Boolean = false) {
 		if (!keep && t != Tool.NONE && cur?.engine?.isPdf != true) { toast("Notes can only be added to PDF files"); return }
-		if (t != Tool.PLACE || placeKind != "callout") { pendingCallout = null; pendingCalloutNote = null }
 		tool = t
 		pages.clearSelection()
 		pages.shapeKind = Store.shapeKind(this)
 		pages.eraserPartial = Store.eraserPartial(this)
-		val width = when (t) { Tool.MASK -> 18f; Tool.HPEN -> 12f; Tool.SHAPE -> if (Store.penWide(this)) 3f else 1.5f; else -> if (Store.penWide(this)) 4f else 1.5f }
+		val width = when (t) { Tool.MASK -> 18f; Tool.HPEN -> Store.inkWidth(this,"hpen"); Tool.PEN -> Store.inkWidth(this,"pen"); Tool.SHAPE -> if (Store.penWide(this)) 3f else 1.5f; else -> if (Store.penWide(this)) 4f else 1.5f }
+		pages.inkOpacity=if(t==Tool.PEN||t==Tool.HPEN) Store.inkOpacity(this,toolKey(t)) else 1f
 		pages.setTool(t, if (t == Tool.MASK) Color.BLACK else colourFor(toolKey(t)), width)
 		pages.marginHighlight = pages === mainPages && Store.marginHighlight(this)
 		pages.placeKind = placeKind
@@ -1312,12 +1325,18 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	/* ---------- the bottom bar (arranged in Settings) ---------- */
 
+	private var dockVisibleIds: List<String> = emptyList()
+	private var toolbarWidth = -1
+	private var toolbarHeight = -1
+	private var editorGroup = 0
+	private lateinit var editorGroups: LinearLayout
 	private fun buildDock() {
 		val c = this
 		dockIds = Store.mainBar(c)
 		dock.removeAllViews()
 		val list = ArrayList<Pair<String, LinearLayout>>()
-		for (id in dockIds) list.add(Pair(id, Ui.tile(c, Store.itemIcon(id), Store.itemLabel(id)) { v -> runItem(id, v) }))
+		dockVisibleIds = AnnotationToolbar.visible(dockIds, root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels, Ui.dp(c, 64f))
+		for (id in dockVisibleIds) list.add(Pair(id, Ui.tile(c, Store.itemIcon(id), Store.itemLabel(id)) { v -> runItem(id, v) }))
 		list.add(Pair("more", Ui.tile(c, R.drawable.ic_more, "More") { moreSheet() }))
 		dockTiles = list
 		for ((_, t) in list) dock.addView(t, Ui.lp(0, Ui.WRAP, 1f))
@@ -1348,7 +1367,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			"highlighter" -> setTool(if (tool == Tool.HIGHLIGHTER) Tool.NONE else Tool.HIGHLIGHTER)
 			"pen" -> setTool(if (penFamily(tool)) Tool.NONE else Tool.PEN)
 			"note" -> setTool(if (tool == Tool.NOTE) Tool.NONE else Tool.NOTE)
-			"callout", "textbox", "typewriter", "picture", "stamp", "file" -> {
+			"textbox", "typewriter", "picture", "stamp", "file" -> {
 				if (tool == Tool.PLACE && placeKind == id) { setTool(Tool.NONE); return }
 				placeKind = id
 				setTool(Tool.PLACE)
@@ -1366,30 +1385,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	/** A tap (or, for a callout, a drag from the point to where the text goes) while placing. */
 	override fun onPlace(page: Int, x0: Float, y0: Float, x1: Float, y1: Float, dragged: Boolean) {
 		val kind = placeKind
-		val requestedCallout = pendingCallout
-		val requestedNote = pendingCalloutNote
 		val anchor: View = bottomBar
 		setTool(Tool.NONE)
 		when (kind) {
-			"calloutanchor" -> {
-				val pending = pendingAnchor; pendingAnchor = null
-				if (pending == null || cur !== pending.first || page != pending.second) { toast("Choose an anchor on the same page"); return }
-				val a = pending.third
-				val o = a.obj?.copy() ?: return
-				o.mode = 3; o.anchors = o.anchors + Pair(x0,y0)
-				pending.first.engine?.updateObj(page,a.id,o) { list,id -> edited(pending.first,page,list,"Anchor added",{ n -> pages.selectAnnotById(page,n) },id) }
-			}
-			"callout" -> if (Store.CALLOUT_UI_ENABLED) {
-				val pending = requestedCallout
-				if (pending != null && pending.first === cur && pending.second == page) {
-					pendingCallout = null
-					val note = requestedNote; pendingCalloutNote = null
-					if (note == null) newCalloutAt(page, pending.third.first, pending.third.second, x0, y0)
-					else convertCallout(pending.first, page, note, pending.third, x0, y0)
-				} else if (pending != null) { toast("Choose a card location on the same page") }
-				else if (dragged) { newCalloutAt(page, x0, y0, x1, y1) }
-				else newCallout(page, x0, y0)
-			}
 			"textbox" -> newObj(page, Obj.TEXTBOX, RectF(x0, y0, x0 + 120f, y0 + 20f), Float.NaN, Float.NaN)
 			"typewriter" -> newObj(page, Obj.TYPEWRITER, RectF(x0, y0 - 8f, x0 + 120f, y0 + 8f), Float.NaN, Float.NaN)
 			"picture" -> pictureSource(anchor) { bm -> addPictureAt(page, x0, y0, bm) }
@@ -1445,84 +1443,114 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun fillToolStrip() {
+		if (!::toolStrip.isInitialized) return
 		val c = this
 		toolStrip.removeAllViews()
-		if (tool == Tool.NONE) { toolStrip.visibility = View.GONE; return }
+		if (tool == Tool.NONE || !barsShown) { toolStrip.visibility = View.GONE; return }
 		toolStrip.visibility = View.VISIBLE
-		val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(Ui.dp(c, 8f), 0, Ui.dp(c, 8f), 0) }
-		when (tool) {
-			Tool.NOTE -> {
-				row.addView(Ui.text(c, "Tap the page where the note goes", 13f, Ui.MUTED).apply { setPadding(0, 0, Ui.dp(c, 12f), 0) })
-				colourDots(row, "note", true)
-			}
-			Tool.PLACE -> {
-				val hint = when (placeKind) {
-					"callout" -> "Tap the point — or drag from the point to where the text goes"
-					"picture" -> "Tap where the picture goes"
-					"stamp" -> "Tap where the stamp goes"
-					"file" -> "Tap where the file goes"
-					else -> "Tap where the text goes"
-				}
-				row.addView(Ui.text(c, hint, 13f, Ui.MUTED).apply { setPadding(0, 0, Ui.dp(c, 12f), 0) })
-				if (placeKind == "callout" || placeKind == "textbox") colourDots(row, "note", true)
-			}
-			Tool.SELECT -> {
-				row.addView(Ui.text(c, "Drag under text to select", 13f, Ui.MUTED))
-			}
-			Tool.HIGHLIGHTER -> {
-				colourDots(row, "highlighter", true)
-				row.addView(sep())
-				val k = Store.markKind(c)
-				for ((i, lbl) in listOf("H", "U", "S", "~").withIndex()) row.addView(stripText(lbl, k == i) { Store.setMarkKind(c, i); fillToolStrip() })
-			}
-			else -> {
-				// Pen · Highlighter pen · Shapes · Eraser
-				row.addView(stripIcon(R.drawable.ic_pen, tool == Tool.PEN) { setTool(Tool.PEN, keep = true) })
-				row.addView(stripIcon(R.drawable.ic_hpen, tool == Tool.HPEN) { setTool(Tool.HPEN, keep = true) })
-				row.addView(stripIcon(R.drawable.ic_mask_pen, tool == Tool.MASK) { if (tool != Tool.MASK) askMaskingPen() })
-				row.addView(stripIcon(R.drawable.ic_shapes, tool == Tool.SHAPE) { setTool(Tool.SHAPE, keep = true) })
-				row.addView(stripIcon(R.drawable.ic_eraser, tool == Tool.ERASER) { setTool(Tool.ERASER, keep = true) })
-				row.addView(sep())
-				if (tool == Tool.MASK) row.addView(Ui.text(c, "Editable ink · not secure redaction", 12f, Ui.MUTED))
-				else if (tool != Tool.ERASER) colourDots(row, if (tool == Tool.HPEN) "hpen" else "pen", true)
-				row.addView(sep())
-				when (tool) {
-					Tool.SHAPE -> {
-						val sk = Store.shapeKind(c)
-						for ((i, ic) in listOf(R.drawable.ic_rect, R.drawable.ic_oval, R.drawable.ic_line, R.drawable.ic_arrow).withIndex())
-							row.addView(stripIcon(ic, sk == i) { Store.setShapeKind(c, i); setTool(Tool.SHAPE, keep = true) })
-						row.addView(stripText(if (Store.penWide(c)) "Thick" else "Thin", false) { Store.setPenWide(c, !Store.penWide(c)); setTool(Tool.SHAPE, keep = true) })
-					}
-					Tool.ERASER -> {
-						val part = Store.eraserPartial(c)
-						row.addView(stripText("Whole", !part) { Store.setEraserPartial(c, false); setTool(Tool.ERASER, keep = true) })
-						row.addView(stripText("Partial", part) { Store.setEraserPartial(c, true); setTool(Tool.ERASER, keep = true) })
-					}
-					Tool.PEN -> {
-						val wide = Store.penWide(c)
-						row.addView(stripText("Thin", !wide) { Store.setPenWide(c, false); setTool(Tool.PEN, keep = true) })
-						row.addView(stripText("Thick", wide) { Store.setPenWide(c, true); setTool(Tool.PEN, keep = true) })
-					}
-					else -> { }
-				}
-				// Saved styles: tap to use, long-press to delete, + to save the current one.
-				if (tool == Tool.PEN || tool == Tool.HPEN) {
-					row.addView(sep())
-					val styles = Store.penStyles(c)
-					for (st in styles) row.addView(styleChip(st, styles))
-					row.addView(stripText("+", false) {
-						val ns = Store.PenStyle(if (tool == Tool.HPEN) 1 else 0, Store.toolColour(c, if (tool == Tool.HPEN) "hpen" else "pen"), Store.penWide(c))
-						val l = Store.penStyles(c)
-						if (l.none { it.kind == ns.kind && it.colour == ns.colour && it.wide == ns.wide }) { l.add(ns); Store.setPenStyles(c, l.takeLast(6)); toast("Style saved") }
-						fillToolStrip()
-					})
-				}
-				row.addView(sep())
-				if ("undo" !in dockIds) row.addView(stripIcon(R.drawable.ic_undo, false) { undo(false) })
-			}
+		val position = Store.toolbarPosition(c)
+		val vertical = (position == 2 || position == 3) && root.height - topWrap.height - bottomBar.height >= Ui.dp(c,160f)
+		toolStrip.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+		val actions = ArrayList<AnnotationToolbar.Action>()
+		fun action(icon: Int, name: String, active: Boolean = false, run: () -> Unit) { actions.add(AnnotationToolbar.Action(icon, name, active, run)) }
+		if (penFamily(tool) || tool == Tool.HIGHLIGHTER) {
+			action(R.drawable.ic_pen, "Pen", tool == Tool.PEN) { if (tool == Tool.PEN) toolProperties() else setTool(Tool.PEN, true) }
+			action(R.drawable.ic_hpen, "Freehand highlighter", tool == Tool.HPEN) { if (tool == Tool.HPEN) toolProperties() else setTool(Tool.HPEN, true) }
+			action(R.drawable.ic_highlighter, "Text highlighter", tool == Tool.HIGHLIGHTER) { if (tool == Tool.HIGHLIGHTER) toolProperties() else setTool(Tool.HIGHLIGHTER, true) }
+			action(R.drawable.ic_eraser, "Eraser", tool == Tool.ERASER) { if (tool == Tool.ERASER) toolProperties() else setTool(Tool.ERASER, true) }
+		} else {
+			action(if (tool == Tool.NOTE) R.drawable.ic_note else if (tool == Tool.SELECT) R.drawable.ic_marker_underline else Store.itemIcon(placeKind), "Tool properties") { toolProperties() }
 		}
-		row.addView(stripIcon(R.drawable.ic_close, false) { setTool(Tool.NONE) })
-		toolStrip.addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }, LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP))
+		val extent = if (vertical) root.height - topWrap.height - bottomBar.height else root.width
+		val capacity = ((extent - Ui.dp(c, 24f)) / Ui.dp(c, 48f) - 2).coerceAtLeast(1)
+		for (a in actions.take(capacity)) toolStrip.addView(AnnotationToolbar.button(c, a))
+		val presets = Store.penStyles(c)
+		if (penFamily(tool)) for (st in presets.take((capacity-actions.size).coerceAtLeast(0))) toolStrip.addView(styleChip(st, presets), Ui.lp(Ui.dp(c,48f),Ui.dp(c,48f)))
+		toolStrip.addView(Ui.icon(c, R.drawable.ic_more, Ui.INK, 48f) { v ->
+			val m = PopupMenu(c,v)
+			val extras = ArrayList<Pair<String, () -> Unit>>()
+			for (a in actions.drop(capacity)) extras.add(a.label to a.run)
+			extras.add("Tool properties" to { toolProperties() })
+			for (st in presets) extras.add(("Preset " + (presets.indexOf(st)+1)) to { applyPenStyle(st) })
+			extras.add("Shapes" to { setTool(Tool.SHAPE, true) })
+			extras.add("Masking pen" to { askMaskingPen() })
+			extras.add("Move palette…" to { chooseToolbarPosition() })
+			extras.add("Undo" to { undo(false) })
+			extras.add("Redo" to { undo(true) })
+			for ((i,a) in extras.withIndex()) m.menu.add(0,i,i,a.first)
+			m.setOnMenuItemClickListener { extras[it.itemId].second(); true }; m.show()
+		}.apply { contentDescription = "More annotation tools" })
+		toolStrip.addView(Ui.icon(c, R.drawable.ic_close, Ui.INK, 48f) { setTool(Tool.NONE) }.apply { contentDescription = "Close annotation palette" })
+		placeToolPalette()
+	}
+
+	private fun placeToolPalette() {
+		if (!::toolStrip.isInitialized) return
+		val lp = toolStrip.layoutParams as? FrameLayout.LayoutParams ?: return
+		val requested = Store.toolbarPosition(this)
+		val pos = if(requested>=2 && toolStrip.orientation==LinearLayout.HORIZONTAL) 1 else requested
+		val top = if (barsShown) topWrap.height else 0
+		val bottom = if (barsShown) bottomBar.height else 0
+		val gravity = when (pos) { 1 -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL; 2 -> Gravity.START or Gravity.CENTER_VERTICAL; 3 -> Gravity.END or Gravity.CENTER_VERTICAL; else -> Gravity.TOP or Gravity.CENTER_HORIZONTAL }
+		val m = Ui.dp(this, 12f)
+		val tm=if(pos==0) top+m else m; val bm=if(pos==1) bottom+m else m
+		if(lp.gravity!=gravity || lp.leftMargin!=m || lp.rightMargin!=m || lp.topMargin!=tm || lp.bottomMargin!=bm) { lp.gravity=gravity; lp.setMargins(m,tm,m,bm); toolStrip.layoutParams=lp }
+	}
+
+	private fun chooseToolbarPosition() {
+		AlertDialog.Builder(this, R.style.MarginDialog).setTitle("Annotation palette position")
+			.setSingleChoiceItems(arrayOf("Top", "Bottom", "Left", "Right"), Store.toolbarPosition(this)) { d,i -> Store.setToolbarPosition(this,i); d.dismiss(); fillToolStrip() }
+			.setNegativeButton("Cancel",null).show()
+	}
+	private fun applyPenStyle(st: Store.PenStyle) {
+		Store.setToolColour(this, if (st.kind == 1) "hpen" else "pen", st.colour)
+		Store.setPenWide(this, st.wide)
+		Store.setInkWidth(this,if(st.kind==1) "hpen" else "pen",st.width)
+		Store.setInkOpacity(this,if(st.kind==1) "hpen" else "pen",st.opacity)
+		setTool(if (st.kind == 1) Tool.HPEN else Tool.PEN, true)
+	}
+	private fun toolProperties() {
+		val c = this
+		val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(c,12f),Ui.dp(c,8f),Ui.dp(c,12f),Ui.dp(c,8f)) }
+		val row = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+		val key = toolKey(tool)
+		if (tool != Tool.ERASER && tool != Tool.MASK && tool != Tool.SELECT) { colourDots(row, key, true); box.addView(row) }
+		when (tool) {
+			Tool.SHAPE -> box.addView(Sheets.segment(c,arrayOf("Thin","Thick"),if(Store.penWide(c)) 1 else 0) { Store.setPenWide(c,it==1); setTool(tool,true) })
+			else -> Unit
+		}
+		when (tool) {
+			Tool.HIGHLIGHTER -> box.addView(Sheets.segment(c,arrayOf("Highlight","Underline","Strike","Squiggle"),Store.markKind(c)) { Store.setMarkKind(c,it) })
+			Tool.ERASER -> box.addView(Sheets.segment(c,arrayOf("Whole","Partial"),if(Store.eraserPartial(c)) 1 else 0) { Store.setEraserPartial(c,it==1); setTool(tool,true) })
+			Tool.SHAPE -> box.addView(Sheets.segment(c,arrayOf("Rectangle","Oval","Line","Arrow"),Store.shapeKind(c)) { Store.setShapeKind(c,it); setTool(tool,true) })
+			Tool.MASK -> box.addView(Ui.text(c,"Editable ink · not secure redaction"))
+			Tool.SELECT -> box.addView(Ui.text(c,"Drag under text to select"))
+			else -> Unit
+		}
+		if (tool == Tool.PEN || tool == Tool.HPEN) {
+			fun sliderLabel(label: String, maximum: Int, current: Int, change: (Int)->Unit) {
+				val title=Ui.text(c,label+" · "+current,13f,Ui.MUTED)
+				box.addView(title)
+				box.addView(android.widget.SeekBar(c).apply {
+					max=maximum; progress=current
+					setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+						override fun onProgressChanged(b: android.widget.SeekBar?,v:Int,user:Boolean) { if(user) { title.text=label+" · "+v; change(v) } }
+						override fun onStartTrackingTouch(b: android.widget.SeekBar?) {}
+						override fun onStopTrackingTouch(b: android.widget.SeekBar?) { setTool(tool,true) }
+					})
+				})
+			}
+			sliderLabel("Width (tenths of PDF pt)",200,(Store.inkWidth(c,key)*10).toInt()) { Store.setInkWidth(c,key,(it/10f).coerceAtLeast(.5f)) }
+			sliderLabel("Opacity (%)",100,(Store.inkOpacity(c,key)*100).toInt()) { Store.setInkOpacity(c,key,(it/100f).coerceAtLeast(.05f)) }
+			box.addView(Ui.button(c,"Save favorite pen",false) {
+				val st = Store.PenStyle(if(tool==Tool.HPEN) 1 else 0, Store.toolColour(c,key), Store.penWide(c),Store.inkWidth(c,key),Store.inkOpacity(c,key))
+				val l = Store.penStyles(c)
+				if(l.none { it.kind==st.kind && it.colour==st.colour && it.width==st.width && it.opacity==st.opacity }) { l.add(st); Store.setPenStyles(c,l.takeLast(6)) }
+				fillToolStrip()
+			})
+			for ((i,st) in Store.penStyles(c).withIndex()) box.addView(Ui.button(c,"Remove favorite "+(i+1),false) { val l=Store.penStyles(c); if(i<l.size) { l.removeAt(i); Store.setPenStyles(c,l); fillToolStrip() } })
+		}
+		AlertDialog.Builder(c,R.style.MarginDialog).setTitle("Tool properties").setView(ScrollView(c).apply { addView(box) }).setPositiveButton("Done",null).show()
 	}
 
 	private fun styleChip(st: Store.PenStyle, all: MutableList<Store.PenStyle>): View {
@@ -1532,14 +1560,16 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			gravity = Gravity.CENTER
 			background = Ui.ripple(Ui.round(Color.TRANSPARENT, Ui.dpf(c, 14f), Ui.dp(c, 1f), Ui.LINE), Ui.dpf(c, 14f))
 			setPadding(Ui.dp(c, 10f), Ui.dp(c, 6f), Ui.dp(c, 10f), Ui.dp(c, 6f))
+			val key = if(st.kind==1) "hpen" else "pen"
+			val active = tool == (if(st.kind==1) Tool.HPEN else Tool.PEN) && Store.toolColour(c,key)==st.colour && Store.inkWidth(c,key)==st.width && Store.inkOpacity(c,key)==st.opacity
+			if(active) background=Ui.round(Ui.ACCENT_SOFT,Ui.dpf(c,14f))
+			contentDescription = "Favorite "+(if(st.kind==1) "highlighter" else "pen")+" · "+st.width+" pt"
 			val col = colours[st.colour.coerceIn(0, 3)]
-			val h = if (st.kind == 1) Ui.dp(c, 8f) else if (st.wide) Ui.dp(c, 5f) else Ui.dp(c, 2f)
+			val h = Ui.dp(c,st.width.coerceIn(2f,10f))
 			addView(View(c).apply { background = Ui.round(if (st.kind == 1) (col and 0x00FFFFFF) or 0x66000000 else col, Ui.dpf(c, 2f)) }, LinearLayout.LayoutParams(Ui.dp(c, 22f), h))
 			isClickable = true
 			setOnClickListener {
-				Store.setToolColour(c, if (st.kind == 1) "hpen" else "pen", st.colour)
-				Store.setPenWide(c, st.wide)
-				setTool(if (st.kind == 1) Tool.HPEN else Tool.PEN, keep = true)
+				if(active) toolProperties() else applyPenStyle(st)
 			}
 			setOnLongClickListener { all.remove(st); Store.setPenStyles(c, all); fillToolStrip(); toast("Style removed"); true }
 			layoutParams = LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP).apply { setMargins(Ui.dp(c, 3f), 0, Ui.dp(c, 3f), 0) }
@@ -1589,13 +1619,15 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			sel != null -> "t"
 			else -> "a" + sa!!.second.id + ":" + sa.second.color + ":" + sa.second.type + ":" + sa.second.text.hashCode() + ":" + sa.second.pics + ":" + (sa.second.obj?.json() ?: "") + ":" + sa.second.files.size + ":" + (sa.second.link != null)
 		}
-		if (selBar.tag != kind || selScroll.visibility != View.VISIBLE) {
-			selBar.tag = kind
+		val actionKey = kind + ":" + root.width
+		val firstShow=selScroll.visibility != View.VISIBLE
+		if (selBar.tag != actionKey || firstShow) {
+			selBar.tag = actionKey
 			fillSelBar(sel != null, sa?.second, ep != null)
 			selScroll.scrollTo(0, 0)
 		}
 		selScroll.visibility = View.VISIBLE
-		showBars(true)
+		if(firstShow) UiMotion.reveal(selScroll,120)
 		selBar.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
 		val w = minOf(selBar.measuredWidth, maxOf(1, root.width - Ui.dp(this, 16f)))
 		if (selScroll.layoutParams.width != w) { selScroll.layoutParams = selScroll.layoutParams.apply { width = w } }
@@ -1615,7 +1647,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val p = sa?.first ?: -1
 		val replies = if (an != null) pages.annotsOf(p).filter { it.replyTo == an.id } else emptyList()
 		val extra = an != null && (an.pics > 0 || an.files.isNotEmpty() || an.link != null)
-		val showCard = an != null && !((an.isNote || an.obj?.kind == Obj.TEXTBOX) && (an.pics > 0 || an.link != null)) && (an.isNote || an.isAttachment || (an.isMarkup && (an.contents.isNotBlank() || extra)) || replies.isNotEmpty() || (an.obj?.isText == true && an.files.isNotEmpty()))
+		val showCard = an != null && !(an.isNote || an.obj?.kind == Obj.TEXTBOX || an.isCallout || an.isMarkup && (an.contents.isNotBlank() || extra)) && (an.isNote || an.isAttachment || (an.isMarkup && (an.contents.isNotBlank() || extra)) || replies.isNotEmpty() || (an.obj?.isText == true && an.files.isNotEmpty()))
 		if (showCard && an != null) {
 			val key = p.toString() + ":" + an.id + ":" + an.text.hashCode() + ":" + an.pics + ":" + replies.size + ":" + (an.style?.json() ?: "") + ":" + an.files.size + ":" + (an.link?.json() ?: "")
 			if (key != cardKey || noteCard.visibility != View.VISIBLE) { cardKey = key; fillNoteCard(p, an, replies) }
@@ -1692,14 +1724,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			noteCard.addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) })
 		}
 		for (r in replies) noteCard.addView(Ui.text(c, "↳ " + r.contents, 13.5f, Ui.MUTED).apply { setPadding(0, Ui.dp(c, 6f), 0, 0); maxLines = 4 })
-		// A note can be shown on the page as a callout.
-		if (Store.CALLOUT_UI_ENABLED && (an.isNote || (an.isMarkup && (an.contents.isNotBlank() || an.pics > 0 || an.files.isNotEmpty() || an.link != null))) && cur?.engine?.isPdf == true) {
-			noteCard.addView(Ui.text(c, "Show on page", 13f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
-				setPadding(0, Ui.dp(c, 10f), Ui.dp(c, 12f), Ui.dp(c, 2f))
-				isClickable = true
-				setOnClickListener { showOnPage() }
-			})
-		}
+
 	}
 
 	/** The long-press menu on an empty place: Note · Callout · Text box · … (arranged in Settings). */
@@ -1710,7 +1735,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		fun go(f: () -> Unit) { emptyPress = null; hideSelBar(); f() }
 		when (id) {
 			"note" -> go { openEditor(EditTarget.NewNote(p, x - 10f, y - 10f, colourFor("note")), "") }
-			"callout" -> go { newCallout(p, x, y) }
 			"textbox" -> go { newObj(p, Obj.TEXTBOX, RectF(x, y, x + 120f, y + 20f), Float.NaN, Float.NaN) }
 			"typewriter" -> go { newObj(p, Obj.TYPEWRITER, RectF(x, y - 8f, x + 120f, y + 8f), Float.NaN, Float.NaN) }
 			"picture" -> pictureSource(v ?: selBar) { bm -> go { addPictureAt(p, x, y, bm) } }
@@ -1735,12 +1759,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 				if (quads.isEmpty()) return
 				pages.clearSelection()
 				openEditor(EditTarget.HighlightNote(sel.page, quads, colourFor("highlighter"), PDFAnnotation.TYPE_HIGHLIGHT), "")
-			}
-			"callout" -> {
-				val sel = pages.selection ?: return
-				val tip = pages.selectionTip() ?: return
-				pages.clearSelection()
-				newCallout(sel.page, tip.first, tip.second)
 			}
 			"copy" -> { copy(pages.selectionText()); pages.clearSelection() }
 			"tonote" -> selectionToNotebook(null)
@@ -1771,7 +1789,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			})
 		}
 		if (empty) {
-			val shown = Store.emptyMenu(c)
+			val shown = Store.emptyMenu(c).take(((root.width-Ui.dp(c,72f))/Ui.dp(c,100f)).coerceAtLeast(1))
 			for (id in shown) selBar.addView(barTextButton(Store.itemLabel(id), 0) { v -> emptyAction(id, v) })
 			more(Store.EMPTY_ITEMS.filter { it !in shown }) { id, v -> emptyAction(id, v) }
 			return
@@ -1790,8 +1808,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		if (text) {
 			val pdfOnly = setOf("underline", "strike", "squiggly", "note", "callout")
 			val all = Store.TEXT_ITEMS.filter { (isPdf || it !in pdfOnly) && (pages === mainPages || it !in setOf("tonote", "bookmark")) }
-			val shown = Store.textMenu(c).filter { it in all }
-			if (isPdf) dots { i, _ -> markup(PDFAnnotation.TYPE_HIGHLIGHT, i) }
+			val shown = Store.textMenu(c).filter { it in all }.take(((root.width-Ui.dp(c,112f))/Ui.dp(c,52f)).coerceAtLeast(1))
+			if (isPdf) selBar.addView(barIcon(R.drawable.ic_highlighter) { v ->
+				val m=PopupMenu(c,v)
+				m.menu.add(0,4,0,"Highlight with active color")
+				for (i in colours.indices) m.menu.add(0,i,i+1,"Color "+(i+1)+" · "+String.format("#%06X",colours[i] and 0xffffff))
+				m.setOnMenuItemClickListener { markup(PDFAnnotation.TYPE_HIGHLIGHT,if(it.itemId==4) Store.toolColour(c,"highlighter") else it.itemId); true }; m.show()
+			})
 			var divided = !isPdf
 			for (id in shown) {
 				val isMark = id == "underline" || id == "strike" || id == "squiggly"
@@ -1801,7 +1824,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 					"strike" -> barText("S", 2) { textAction(id, null) }
 					"squiggly" -> barText("~", 0) { textAction(id, null) }
 					"note" -> barIcon(R.drawable.ic_note_w) { v -> textAction(id, v) }
-					"callout" -> barIcon(R.drawable.ic_callout_w) { v -> textAction(id, v) }
 					"tonote" -> if (pages === notePages) View(c) else dragButton(R.drawable.ic_tonote_w, { pieceCard(pages.selectionText(), null) }) { at -> selectionToNotebook(at) }
 					"copy" -> barIcon(R.drawable.ic_copy) { v -> textAction(id, v) }
 					"copylink" -> barIcon(R.drawable.ic_link_w) { v -> textAction(id, v) }
@@ -1841,16 +1863,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 			}
 			o != null && o.kind == Obj.CALLOUT -> {
 				selBar.addView(barText("Read", 0) { val (p,a) = pages.selectedAnnot ?: return@barText; openPictures(p,a.id,0) })
-				selBar.addView(barText("Edit", 0) { editSelected() })
-				selBar.addView(barText("Style", 0) { editSelected(); edShowMore = true; fillEditorTools() })
-				selBar.addView(barText(if (o.locked) "Unlock" else "Lock", 0) {
-					val d = cur ?: return@barText
-					val (p,a) = pages.selectedAnnot ?: return@barText
-					val copy = a.obj?.copy() ?: return@barText
-					copy.locked = !copy.locked
-					d.engine?.updateObj(p,a.id,copy) { list,id -> edited(d,p,list,null,{ n -> if (n != 0) pages.selectAnnotById(p,n) },id) }
-				})
-				selBar.addView(barIcon(R.drawable.ic_more_w) { v -> objMore(v) })
+				selBar.addView(barIcon(R.drawable.ic_trash) { deleteSelected() })
 			}
 			o != null -> {
 				dots { i, col -> Store.setToolColour(c, "note", i); recolour(col) }
@@ -1977,30 +1990,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	/* ---------- a note on the page (callout) and back ---------- */
 
-	private fun showOnPage() {
-		val d = cur ?: return
-		val (p, an) = pages.selectedAnnot ?: return
-		val tip = if (an.isMarkup && an.quads.isNotEmpty()) { val q = an.quads[0]; Pair(maxOf(q[2], q[6]), (q[3] + q[7]) / 2f) } else Pair(an.rect.centerX(), an.rect.centerY())
-		pages.clearSelection()
-		placeKind = "callout"; setTool(Tool.PLACE)
-		pendingCallout = Triple(d, p, tip); pendingCalloutNote = an
-		toast("Tap where you want the callout card")
-	}
-
-	private fun convertCallout(d: Doc, p: Int, an: PdfEngine.Annot, tip: Pair<Float, Float>, x: Float, y: Float) {
-		val o = Obj(Obj.CALLOUT, RectF(x,y,x+110f,y+22f),tip.first,tip.second,if (an.isNote) an.color else colourFor("note"),
-			(an.style ?: TextStyle()).copy(),true,11,text=an.contents,tipStyle=Store.tipStyle(this))
-		Art.autoSize(o,110f,110f)
-		d.engine?.noteToCallout(p,an.id,o) { list,id -> edited(d,p,list,"Shown on the page",{ n -> if (n != 0) pages.selectAnnotById(p,n) },id) }
-	}
-
-	private fun backToNote() {
-		val d = cur ?: return
-		val (p, an) = pages.selectedAnnot ?: return
-		pages.clearSelection()
-		d.engine?.calloutToNote(p, an.id, "Note") { list, id -> edited(d, p, list, "Back to a note", { n -> if (n != 0) pages.selectAnnotById(p, n) }, id) }
-	}
-
 
 	private fun sameColour(a: Int, b: Int) =
 		Math.abs(Color.red(a) - Color.red(b)) < 12 && Math.abs(Color.green(a) - Color.green(b)) < 12 && Math.abs(Color.blue(a) - Color.blue(b)) < 12
@@ -2046,14 +2035,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		m.menu.add(0, 2, 1, "Search in this PDF")
 		if (!text) m.menu.add(0, 3, 2, "Reply")
 		if (!text && sa != null) m.menu.add(0, 4, 3, "Copy link to here")
-		if (Store.CALLOUT_UI_ENABLED && !text && sa != null && sa.second.isMarkup && (sa.second.contents.isNotBlank() || sa.second.pics > 0)) m.menu.add(0, 5, 4, "Show the note on the page")
 		m.setOnMenuItemClickListener { item ->
 			when (item.itemId) {
 				1 -> Images.shareText(this, t, cur?.title ?: "")
 				2 -> { cur?.query = t.trim().take(120); pages.clearSelection(); openPanel(P_SEARCH); runSearch(cur?.query ?: "") }
 				3 -> replySelected()
 				4 -> { val (p, an) = pages.selectedAnnot ?: return@setOnMenuItemClickListener true; pages.clearSelection(); copyLink(p, an.rect.top) }
-				5 -> if (Store.CALLOUT_UI_ENABLED) showOnPage()
 			}
 			true
 		}
@@ -2066,67 +2053,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val o0 = an.obj ?: return
 		val m = PopupMenu(this, anchor)
 		m.menu.add(0, 1, 0, if (o0.solid) "See-through background" else "Solid background")
-		if (o0.kind == Obj.CALLOUT) {
-			m.menu.add(0, 2, 1, if (o0.hasTip) "Remove the pointer" else "Add a pointer")
-			if (o0.hasTip) m.menu.add(0, 4, 2, if (o0.tipStyle == 1) "Pointer: arrowhead" else "Pointer: dot")
-			m.menu.add(0, 5, 3, "Back to a note")
-			m.menu.add(0, 11, 6, "Mode: " + listOf("Classic","Margin","Popup","Multi-anchor")[o0.mode.coerceIn(0,3)])
-			m.menu.add(0, 12, 7, "Add anchor")
-			if (o0.anchors.isNotEmpty()) m.menu.add(0, 13, 8, "Remove anchor…")
-			m.menu.add(0, 14, 9, if (o0.locked) "Unlock" else "Lock position")
-			m.menu.add(0, 15, 10, "Duplicate")
-			m.menu.add(0, 16, 11, "Fit text")
-			m.menu.add(0, 17, 12, "Clean card style…")
-			m.menu.add(0, 19, 14, "Delete callout")
-			if (!notesActive) m.menu.add(0, 18, 13, "Link to Notebook")
-		}
 		m.menu.add(0, 3, 4, "Add a picture")
 		m.menu.add(0, 6, 5, "Copy link to here")
 		m.setOnMenuItemClickListener { item ->
 			val o = o0.copy()
 			fun commit() { d.engine?.updateObj(p,an.id,o) { list,nid -> edited(d,p,list,null,{ n -> if (n!=0 && cur===d) pages.selectAnnotById(p,n) },nid) } }
 			when (item.itemId) {
-				11 -> { AlertDialog.Builder(this,R.style.MarginDialog).setTitle("Callout mode").setSingleChoiceItems(arrayOf("Classic","Margin","Popup","Multi-anchor"),o.mode) { dialog,which -> o.mode=which; commit(); dialog.dismiss() }.setNegativeButton("Cancel",null).show(); return@setOnMenuItemClickListener true }
-				12 -> { if (o.locked) { toast("Unlock the callout first"); return@setOnMenuItemClickListener true }; pendingAnchor=Triple(d,p,an); placeKind="calloutanchor"; setTool(Tool.PLACE); toast("Tap another target on this page"); return@setOnMenuItemClickListener true }
-				13 -> {
-					AlertDialog.Builder(this,R.style.MarginDialog).setTitle("Remove anchor")
-						.setItems(o.anchors.indices.map { "Extra anchor " + (it + 1) }.toTypedArray()) { _, index ->
-							if (!o.locked) { o.anchors = o.anchors.filterIndexed { i,_ -> i != index }; commit() } else toast("Unlock the callout first")
-						}.setNegativeButton("Cancel",null).show()
-					return@setOnMenuItemClickListener true
-				}
-				14 -> o.locked=!o.locked
-				15 -> { o.box.offset(12f,12f); d.engine?.duplicateObj(p,an.id,o) { list,id -> edited(d,p,list,"Duplicated",{ n -> pages.selectAnnotById(p,n) },id) }; return@setOnMenuItemClickListener true }
-				16 -> Art.autoSize(o,40f,maxOf(40f,o.box.width()))
-				18 -> { sendToNotebook(o.text,null,p,o.box); return@setOnMenuItemClickListener true }
-				19 -> { deleteSelected(); return@setOnMenuItemClickListener true }
-				17 -> {
-					o.design=11
-					val panel=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-					val preview=object: View(this) {
-						override fun onDraw(canvas: android.graphics.Canvas) {
-							val sample=o.copy().apply { box=RectF(55f,8f,190f,52f); tipX=16f; tipY=65f; cx=Float.NaN;cy=Float.NaN; anchors=emptyList();text="Clean card preview";style=TextStyle(o.style.color,false,false,12);mode=0;pics=0;label="";tag="" }
-							canvas.save(); val scale=minOf(width/210f,height/75f); canvas.scale(scale,scale); Art.draw(canvas,sample);canvas.restore()
-						}
-					}
-					panel.addView(preview,Ui.lp(Ui.MATCH,Ui.dp(this,100f)))
-					panel.addView(Ui.text(this,"Background opacity",13f,Ui.MUTED))
-					panel.addView(android.widget.SeekBar(this).apply { max=100; progress=o.opacity; setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
-						override fun onProgressChanged(bar: android.widget.SeekBar?,v:Int,fromUser:Boolean) { o.opacity=v; o.solid=true; preview.invalidate() }
-						override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
-						override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
-					}) })
-					panel.addView(Sheets.switchRow(this,"Border",o.border) { o.border=it; preview.invalidate() })
-					val colors=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
-					for (col in listOf(Color.WHITE,0xFFFFF2BF.toInt(),0xFFD9F0E7.toInt(),0xFFDDEBFF.toInt())) colors.addView(View(this).apply { setBackgroundColor(col); setOnClickListener { o.backgroundColor=col; o.solid=true; preview.invalidate() } },Ui.lp(0,Ui.dp(this,40f),1f))
-					panel.addView(colors)
-					AlertDialog.Builder(this,R.style.MarginDialog).setTitle("Clean card").setView(panel).setPositiveButton("Apply") { _,_ -> commit() }.setNegativeButton("Cancel",null).show()
-					return@setOnMenuItemClickListener true
-				}
 				1 -> { o.solid = !o.solid; Store.setLastSolid(this, if (o.kind == Obj.CALLOUT) "callout" else "textbox", o.solid) }
-				2 -> if (o.hasTip) { o.tipX = Float.NaN; o.tipY = Float.NaN } else { o.tipX = o.box.left - 30f; o.tipY = o.box.bottom + 30f }
-				4 -> { o.tipStyle = if (o.tipStyle == 1) 0 else 1; Store.setTipStyle(this, o.tipStyle) }
-				5 -> { backToNote(); return@setOnMenuItemClickListener true }
 				6 -> { pages.clearSelection(); copyLink(p, o.box.top); return@setOnMenuItemClickListener true }
 				3 -> { pictureSource(anchor) { bm -> d.engine?.addPictures(p, an.id, listOf(Art.jpeg(bm))) { list, _ -> edited(d, p, list, "Picture added") } }; return@setOnMenuItemClickListener true }
 			}
@@ -2180,26 +2113,12 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	/* ---------- new objects ---------- */
 
-	/** First tap identifies the anchor; a second tap places the card. */
-	private fun newCallout(page: Int, tipX: Float, tipY: Float) {
-		val d = cur ?: return
-		placeKind = "callout"; setTool(Tool.PLACE)
-		pendingCallout = Triple(d,page,Pair(tipX,tipY)); pendingCalloutNote = null
-		toast("Tap where you want the callout card")
-	}
-
-	/** A callout made with one drag: from the point (tipX, tipY) to where the text goes (bx, by). */
-	private fun newCalloutAt(page: Int, tipX: Float, tipY: Float, bx: Float, by: Float) {
-		val box = RectF(bx, by, bx + 110f, by + 22f)
-		newObj(page, Obj.CALLOUT, box, tipX, tipY)
-	}
-
+	/** Place a regular text box or typewriter annotation. */
 	private fun newObj(page: Int, kind: Int, box: RectF, tipX: Float, tipY: Float) {
-		val key = when (kind) { Obj.CALLOUT -> "callout"; Obj.TYPEWRITER -> "typewriter"; else -> "textbox" }
-		val ll = Store.lineLook(this)
-		val o = Obj(kind, box, tipX, tipY, if (kind == Obj.TYPEWRITER) Art.INK else colourFor("note"), Store.lastStyle(this, key) ?: TextStyle(),
-			if (kind == Obj.CALLOUT) true else Store.lastSolid(this, key), if (kind == Obj.CALLOUT) Store.calloutDesign(this) else 0, tipStyle = ll[1],
-			lineKind = ll[0], head = ll[2], lineW = ll[3], dashed = ll[4] == 1)
+		val key = if(kind==Obj.TYPEWRITER) "typewriter" else "textbox"
+		if (kind != Obj.TEXTBOX && kind != Obj.TYPEWRITER) return
+		val o = Obj(kind, box, tipX, tipY, if (kind == Obj.TYPEWRITER) Art.INK else colourFor("note"),
+			Store.lastStyle(this, key) ?: TextStyle(), Store.lastSolid(this, key))
 		openEditor(EditTarget.NewObj(page, o), "")
 	}
 
@@ -2396,8 +2315,8 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun updateAnnotationPreview() {
 		val selected = pages.selectedAnnot
 		val an = selected?.second
-		val eligible = editor.visibility != View.VISIBLE && an != null && ((an.isNote || an.obj?.kind == Obj.TEXTBOX) && (an.pics > 0 || an.link != null) || an.isCallout && (an.obj?.mode ?: 0) in 1..2)
-		val key = if (eligible) "${cur?.uri}:${selected?.first}:${an?.id}:${an?.obj?.mode}:${an?.text?.hashCode()}:${an?.pics}:${an?.link?.json()}" else null
+		val eligible = editor.visibility != View.VISIBLE && !pages.isDraggingSelection && an != null && (an.isNote || an.obj?.kind == Obj.TEXTBOX || an.isCallout || an.isMarkup && (an.contents.isNotBlank() || an.pics > 0 || an.files.isNotEmpty() || an.link != null))
+		val key = if (eligible) "${cur?.uri}:${selected?.first}:${an?.id}:${an?.obj?.mode}:${an?.text?.hashCode()}:${an?.pics}:${an?.link?.json()}:${an?.files}:${an?.style?.json()}:${selected?.first?.let { p -> pages.annotsOf(p).filter { it.replyTo==an?.id }.map { it.text }.hashCode() }}" else null
 		if (key == previewKey) return
 		previewKey = key
 		closePopup()
@@ -2409,28 +2328,40 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val e = d.engine ?: return
 		val an = pages.selectedAnnot?.takeIf { it.first == page && it.second.id == id }?.second
 		val generation = ++previewGeneration
+		if (an != null && an.pics == 0 && !an.isPicture) {
+			showViewer(emptyList(),0,an.text,an.link,false,!an.isCallout,an,page)
+			return
+		}
 		e.loadPictures(page, id) { list ->
 			if (generation != previewGeneration || cur !== d) return@loadPictures
 			val bms = list.mapNotNull { Art.decode(it, 2400) }
-			if (bms.isEmpty() && an?.link == null && an?.text.isNullOrBlank()) { toast("No picture found"); return@loadPictures }
-			showViewer(bms, start, an?.text.orEmpty(), an?.link, true, an != null)
+			if (bms.isEmpty() && an == null) { toast("No picture found"); return@loadPictures }
+			showViewer(bms, start, an?.text.orEmpty(), an?.link, true, an != null && !an.isCallout, an, page)
 		}
 	}
 
 	/** Shared floating annotation preview; images keep their pinch/pan and swipe gestures. */
-	private fun showViewer(bms: List<Bitmap>, start: Int, content: String = "", link: NoteLink? = null, owned: Boolean = false, canEdit: Boolean = false) {
+	private fun showViewer(bms: List<Bitmap>, start: Int, content: String = "", link: NoteLink? = null, owned: Boolean = false, canEdit: Boolean = false, annotation: PdfEngine.Annot? = null, annotationPage: Int = -1) {
 		closePopup()
 		val c = this
 		val frame = FrameLayout(c).apply { background = Ui.round(Ui.PANEL, Ui.dpf(c, 16f), Ui.dp(c, 1f), Ui.LINE); elevation = Ui.dpf(c, 12f); isClickable = true; clipToOutline = true }
 		popupBox = frame
 		val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
 		val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
-		val title = Ui.text(c, "Annotation preview", 14f, Ui.INK, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 12f), 0, 0, 0) }
+		val title = Ui.text(c, if (annotation?.isNote == true) "Note" else "Annotation preview", 14f, Ui.INK, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 12f), 0, 0, 0) }
 		head.addView(title, Ui.lp(0, Ui.WRAP, 1f))
 		if (canEdit && pages.selectedAnnot != null) head.addView(Ui.icon(c, R.drawable.ic_edit_w, Ui.INK, 40f) { closePopup(); editSelected() })
-		head.addView(Ui.icon(c, R.drawable.ic_close, Ui.INK, 40f) { closePopup() })
+		head.addView(Ui.icon(c, R.drawable.ic_close, Ui.INK, 40f) { closePopup(); previewKey=null })
 		col.addView(head, Ui.lp(Ui.MATCH, Ui.dp(c, 44f)))
-		if (content.isNotBlank()) col.addView(ScrollView(c).apply { addView(Ui.text(c, content, 14f, Ui.INK).apply { setPadding(Ui.dp(c, 12f), 0, Ui.dp(c, 12f), 0); setTextIsSelectable(true) }) }, Ui.lp(Ui.MATCH, 0, if (bms.isEmpty()) 1f else 0.45f))
+		val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+		val textView = Ui.text(c, content.ifBlank { if (annotation?.isNote == true) "Empty note" else "" }, 14f, Ui.INK).apply { setPadding(Ui.dp(c,12f),0,Ui.dp(c,12f),0); setTextIsSelectable(true) }
+		if(annotation != null && content.isNotBlank()) styledText(textView,content,annotation.obj?.style ?: annotation.style)
+		body.addView(textView)
+		if (annotation != null) {
+			for ((i,name) in annotation.files.withIndex()) body.addView(Ui.button(c,name,false) { openNoteFile(annotationPage,annotation.id,i) })
+			for (reply in pages.annotsOf(annotationPage).filter { it.replyTo==annotation.id }) body.addView(Ui.text(c,reply.text,13f,Ui.MUTED).apply { setPadding(Ui.dp(c,12f),Ui.dp(c,8f),Ui.dp(c,12f),0); setTextIsSelectable(true) })
+		}
+		if (content.isNotBlank() || annotation != null) col.addView(ScrollView(c).apply { addView(body) }, Ui.lp(Ui.MATCH,0,if(bms.isEmpty()) 1f else .65f))
 		if (link != null) col.addView(Ui.text(c, if (link.isWeb) link.url else "Open source PDF", 13f, Ui.ACCENT).apply { setPadding(Ui.dp(c, 12f), Ui.dp(c, 8f), Ui.dp(c, 12f), Ui.dp(c, 8f)); setOnClickListener { openLink(link) } })
 		if (bms.isNotEmpty()) {
 			var index = start.coerceIn(0, bms.lastIndex)
@@ -2455,9 +2386,10 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val grip = Ui.text(c, "Resize  ↘", 12f, Ui.MUTED).apply { gravity = Gravity.END; setPadding(0, 8, 12, 8) }
 		col.addView(grip)
 		frame.addView(col, Ui.flp(Ui.MATCH, Ui.MATCH, Gravity.NO_GRAVITY))
-		val w = minOf(root.width, maxOf(Ui.dp(c, 240f), (root.width * .64f).toInt()))
-		val h = minOf(root.height, maxOf(Ui.dp(c, 200f), (root.height * .55f).toInt()))
+		val w = minOf((root.width-Ui.dp(c,24f)).coerceAtLeast(1), maxOf(Ui.dp(c, 240f), (root.width * .64f).toInt()))
+		val h = FloatingWindow.height(c, root.height, content.length, bms.isNotEmpty())
 		root.addView(frame, FrameLayout.LayoutParams(w, h).apply { leftMargin = (root.width-w)/2; topMargin = (root.height-h)/2 })
+		UiMotion.reveal(frame,180)
 		var dx = 0f; var dy = 0f; var sw = 0; var sh = 0
 		title.setOnTouchListener { _, ev ->
 			val lp = frame.layoutParams as FrameLayout.LayoutParams
@@ -2509,6 +2441,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	/* ---------- the text designer (notes in a panel; callouts and text boxes on the page) ---------- */
 
 	private fun editSelected() {
+		if (pages.selectedAnnot?.second?.isCallout == true) { toast("Callout authoring has been retired"); return }
 		val (p, an) = pages.selectedAnnot ?: return
 		openEditor(EditTarget.Existing(p, an), an.obj?.text ?: an.text)
 	}
@@ -2536,6 +2469,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	private fun openEditor(t: EditTarget, text: String) {
+		if(targetObjKind(t)==Obj.CALLOUT) return
 		closePopup()
 		if (editor.visibility == View.VISIBLE) closeEditor(true)
 		editTarget = t
@@ -2545,7 +2479,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		edNewFiles.clear(); edOldFiles.clear(); edRemovedFiles.clear()
 		edStyle = Store.lastStyle(this, styleKey(t)) ?: TextStyle()
 		edIcon = "Note"; edCat = ""; edNoteColour = colourFor("note"); edNoteSize = Store.noteSize(this)
-		edLink = null; edLinkChanged = false; edShowMore = false
+		edLink = null; edLinkChanged = false; edShowMore = false; editorGroup = 0
 		edDesign = Store.calloutDesign(this)
 		edSolid = Store.lastSolid(this, styleKey(t))
 		when (t) {
@@ -2596,7 +2530,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	private fun positionEditor() {
 		val lp = editor.layoutParams as FrameLayout.LayoutParams
 		val m = Ui.dp(this, 8f)
-		if (lp.bottomMargin != m) { lp.bottomMargin = m; editor.layoutParams = lp }
+		val w = minOf(Ui.dp(this,600f),(root.width-2*m).coerceAtLeast(1))
+		if (lp.bottomMargin != m || lp.width != w) { lp.bottomMargin = m; lp.width=w; editor.layoutParams = lp }
+		if (root.height>0 && editorText.visibility==View.VISIBLE) {
+			val chrome = maxOf(Ui.dp(this,135f),editor.height-editorText.height)
+			val lines = ((root.height-chrome-3*m)/editorText.lineHeight.coerceAtLeast(1)).coerceIn(1,7)
+			if(editorText.maxLines!=lines) { editorText.minLines=minOf(2,lines); editorText.maxLines=lines }
+		}
 	}
 
 	private fun onKeyboard() {
@@ -2635,7 +2575,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		inlineChanged()
 		editorTitle.visibility = View.GONE
 		editorText.visibility = View.GONE
-		editorButtons.visibility = View.GONE
+		editorButtons.visibility = View.VISIBLE
 		fillEditorTools()
 		fillEditorAttach()
 		editor.visibility = View.VISIBLE
@@ -2781,10 +2721,17 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		shownEff = effective()
 		editorTools.removeAllViews()
 		editorExtra.removeAllViews()
+		editorGroups.removeAllViews()
+		for ((i,label) in listOf("Aa","Attach","More").withIndex()) {
+			val group=i+1
+			if (t !is EditTarget.Reply) editorGroups.addView(toolText(label,editorGroup==group) { editorGroup=if(editorGroup==group) 0 else group; edShowMore=editorGroup==3; fillEditorTools() }, Ui.lp(0,Ui.WRAP,1f))
+		}
+		editorGroups.visibility=if(t is EditTarget.Reply) View.GONE else View.VISIBLE
 		if (t is EditTarget.Reply) { editorTools.visibility = View.GONE; editorExtra.visibility = View.GONE; return }
 		editorTools.visibility = View.VISIBLE
 		val eff = effective()
 		val kind = targetObjKind(t)
+		if (editorGroup == 1) {
 		// Text colour: "A" over a bar in the colour.
 		editorTools.addView(LinearLayout(c).apply {
 			orientation = LinearLayout.VERTICAL
@@ -2808,20 +2755,16 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		editorTools.addView(toolText("B", eff[1] == 1) { setAttr('b', if (eff[1] == 1) 0 else 1) }.apply { setTypeface(Ui.SANS, Typeface.BOLD) })
 		editorTools.addView(toolText("I", eff[2] == 1) { setAttr('i', if (eff[2] == 1) 0 else 1) }.apply { setTypeface(Ui.SANS, Typeface.ITALIC) })
 		editorTools.addView(sep())
-		if (kind != Obj.TYPEWRITER) {
+		}
+		if (editorGroup == 2 && kind != Obj.TYPEWRITER) {
 			editorTools.addView(stripIcon(R.drawable.ic_image, false) { pictureSource(editorTools) { bm -> edNewPics.add(bm); fillEditorAttach(); inlineChanged() } })
 			if (kind < 0) editorTools.addView(stripIcon(R.drawable.ic_attach, false) { pickNoteFile() })
 			editorTools.addView(stripIcon(R.drawable.ic_link, edLink != null) { linkMenu(editorTools) })
 		}
-		if (inline != null) {
-			if (kind == Obj.CALLOUT || kind == Obj.TEXTBOX || kind == Obj.TYPEWRITER) editorTools.addView(stripIcon(R.drawable.ic_more, edShowMore) { edShowMore = !edShowMore; fillEditorTools() })
-			editorTools.addView(sep())
-			editorTools.addView(stripIcon(R.drawable.ic_close, false) { closeEditor(false) })
-			editorTools.addView(toolText("Done", true) { closeEditor(true) })
-		}
 		// More rows: kinds of sticky note, or (⋯) the look of a callout or text box.
 		editorExtra.removeAllViews()
 		editorExtra.visibility = View.GONE
+		if (editorGroup != 3) return
 		fun row(title: String? = null): LinearLayout {
 			val r = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 			if (title != null) r.addView(Ui.text(c, title, 12f, Ui.MUTED, Ui.SANS_MEDIUM).apply { setPadding(Ui.dp(c, 2f), 0, Ui.dp(c, 8f), 0) })
@@ -2848,35 +2791,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		val o = inline?.second
 		if (inline == null || !edShowMore || o == null) return
 		fun redo() { inlineChanged(); fillEditorTools() }
-		if (kind == Obj.CALLOUT) {
-			// One tap: a whole style. Your own styles: long-press to delete.
-			val r1 = row("Style")
-			val mine = Store.presets(c)
-			for (pr in Store.PRESETS_BUILTIN + mine) r1.addView(toolText(pr.name, false) { applyPreset(pr) }.apply {
-				if (pr in mine) setOnLongClickListener {
-					AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Delete the style “" + pr.name + "”?")
-						.setPositiveButton("Delete") { _, _ -> Store.setPresets(c, Store.presets(c).filter { it.name != pr.name }); fillEditorTools() }
-						.setNegativeButton("Cancel", null).show()
-					true
-				}
-			})
-			r1.addView(toolText("+ Save style", false) { savePreset() })
-			// Designs, drawn as they will look.
-			val r2 = row()
-			for (i in Obj.CHOICES) {
-				val sample = Obj(Obj.CALLOUT, RectF(26f, 6f, 74f, 22f), 6f, 36f, o.color, TextStyle(pt = 7, font = edStyle.font), edSolid, i, text = Obj.DESIGNS[i],
-					lineKind = o.lineKind, tipStyle = o.tipStyle, head = o.head, lineW = o.lineW, dashed = o.dashed)
-				val bm = Art.render(sample, null, 200f).first
-				r2.addView(ImageView(c).apply {
-					setImageBitmap(bm)
-					scaleType = ImageView.ScaleType.FIT_CENTER
-					val on = edDesign == i
-					background = Ui.ripple(Ui.round(Color.WHITE, Ui.dpf(c, 8f), Ui.dp(c, if (on) 2f else 1f), if (on) Ui.ACCENT else Ui.LINE), Ui.dpf(c, 8f))
-					setPadding(Ui.dp(c, 4f), Ui.dp(c, 2f), Ui.dp(c, 4f), Ui.dp(c, 2f))
-					setOnClickListener { edDesign = i; redo() }
-				}, LinearLayout.LayoutParams(Ui.dp(c, 80f), Ui.dp(c, 50f)).apply { rightMargin = Ui.dp(c, 6f) })
-			}
-		}
 		val r3 = row()
 		if (kind != Obj.TYPEWRITER) {
 			r3.addView(stripText("See-through", !edSolid) { edSolid = false; redo() })
@@ -2887,68 +2801,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		for ((k, n) in listOf("Sans", "Comic", "Serif").withIndex()) r3.addView(toolText(n, edStyle.font == k) {
 			edStyle.font = k; applyBase(inlineText, inlineK); redo()
 		}.apply { typeface = Art.family(k) })
-		if (kind == Obj.CALLOUT && o.hasTip && !o.bubbly) {
-			val r4 = row("Line")
-			for ((k, n) in listOf("Straight", "Curved", "Elbow").withIndex()) r4.addView(toolText(n, o.lineKind == k) { o.lineKind = k; if (k != 1) { o.cx = Float.NaN; o.cy = Float.NaN }; redo() })
-			r4.addView(toolText("- - -", o.dashed) { o.dashed = !o.dashed; redo() })
-			r4.addView(sep())
-			for ((k, n) in listOf("Thin", "Normal", "Bold").withIndex()) r4.addView(toolText(n, o.lineW == k) { o.lineW = k; redo() })
-			val r5 = row("End")
-			for ((k, n) in listOf("▶ Arrow", "> Open", "● Dot", "None").withIndex()) r5.addView(toolText(n, o.tipStyle == k) { o.tipStyle = k; redo() })
-			r5.addView(sep())
-			for ((k, n) in listOf("S", "M", "L").withIndex()) r5.addView(toolText(n, o.head == k) { o.head = k; redo() })
-		} else if (kind == Obj.CALLOUT && o.hasTip) {
-			val r4 = row("Tail")
-			for ((k, n) in listOf("Straight", "Curved").withIndex()) r4.addView(toolText(n, (o.lineKind == 1) == (k == 1)) { o.lineKind = k; if (k == 0) { o.cx = Float.NaN; o.cy = Float.NaN }; redo() })
-			r4.addView(sep())
-			for ((k, n) in listOf("Thin", "Normal", "Bold").withIndex()) r4.addView(toolText(n, o.lineW == k) { o.lineW = k; redo() })
-		}
-		if (kind == Obj.CALLOUT) {
-			val r6 = row("Label")
-			r6.addView(toolText("None", o.tag.isEmpty()) { o.tag = ""; o.tagColor = 0; redo() })
-			val tags = Store.tags(c)
-			for (tg in tags) r6.addView(noteChip(R.drawable.ic_note, tg.name, tg.colour, o.tag == tg.name, {
-				AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Delete the label “" + tg.name + "”?")
-					.setMessage("Callouts that have it keep it.")
-					.setPositiveButton("Delete") { _, _ -> Store.setTags(c, Store.tags(c).filter { it.name != tg.name }); fillEditorTools() }
-					.setNegativeButton("Cancel", null).show()
-			}) { o.tag = tg.name; o.tagColor = tg.colour; redo() }.apply { (this as LinearLayout).getChildAt(0).visibility = View.GONE })
-			r6.addView(toolText("+ New", false) { newTag() })
-		}
 	}
 
 	/** One tap: design, colour, font, line and label of a style. */
-	private fun applyPreset(pr: Store.Preset) {
-		val o = inline?.second ?: return
-		edDesign = pr.design; edSolid = pr.solid
-		edStyle.font = pr.font
-		o.color = pr.colour
-		o.lineKind = pr.lineKind; o.cx = Float.NaN; o.cy = Float.NaN
-		o.tipStyle = pr.tipStyle; o.head = pr.head; o.lineW = pr.lineW; o.dashed = pr.dashed
-		o.tag = pr.tag; o.tagColor = pr.tagColour
-		applyBase(inlineText, inlineK)
-		inlineChanged()
-		fillEditorTools()
-	}
-
-	/** "+ Save style": keeps this callout's look under a name. */
-	private fun savePreset() {
-		val o = inline?.second ?: return
-		val c = this
-		val e = EditText(c).apply { hint = "Name, e.g. Anatomy"; setSingleLine() }
-		AlertDialog.Builder(c, R.style.MarginDialog).setTitle("Save this style").setView(FrameLayout(c).apply { setPadding(Ui.dp(c, 20f), Ui.dp(c, 8f), Ui.dp(c, 20f), 0); addView(e) })
-			.setPositiveButton("Save") { _, _ ->
-				val n = e.text.toString().trim()
-				if (n.isEmpty()) return@setPositiveButton
-				val l = Store.presets(c).filter { it.name != n }.toMutableList()
-				l.add(Store.Preset(n, edDesign, o.color, edStyle.font, o.lineKind, o.tipStyle, o.head, o.lineW, o.dashed, edSolid, o.tag, o.tagColor))
-				Store.setPresets(c, l)
-				fillEditorTools()
-			}
-			.setNegativeButton("Cancel", null).show()
-	}
-
-	/** "+ New" label: a name and a colour. */
 	private fun newTag() {
 		val c = this
 		var colour = 0xFFD7263D.toInt()
@@ -3293,13 +3148,14 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		mainPages.marginMarkers = show && Store.marginMarkers(this)
 		placeNotebookPane()
 		applyBarGeometry(changed)
+		if (changed) fillToolStrip()
 	}
 
 	private fun applyBarGeometry(animate: Boolean = false) {
 		fun place(v: View, x: Float, y: Float) {
 			v.animate().cancel()
 			v.visibility = View.VISIBLE
-			if (animate) v.animate().translationX(x).translationY(y).setDuration(180).start()
+			if (animate) v.animate().translationX(x).translationY(y).setDuration(UiMotion.duration(this,180)).start()
 			else { v.translationX = x; v.translationY = y }
 		}
 		place(topWrap, 0f, if (barsShown) 0f else -topWrap.height.toFloat())
@@ -3331,7 +3187,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		slider.visibility = if (!barsShown || panel.visibility == View.VISIBLE && !isWide()) View.INVISIBLE else View.VISIBLE
 		val t = topWrap.height + Ui.dp(this, 10f)
 		val b = bottomBar.height + Ui.dp(this, 10f)
-		val rm = when { notesOpen() && !noteFloat -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panel.layoutParams.width; else -> 0 }
+		val rm = when { notesOpen() && !effectiveNoteFloat() -> noteBox.layoutParams.width; panel.visibility == View.VISIBLE -> panel.layoutParams.width; else -> 0 }
 		if (lp.topMargin != t || lp.bottomMargin != b || lp.rightMargin != rm) { lp.topMargin = t; lp.bottomMargin = b; lp.rightMargin = rm; slider.layoutParams = lp }
 	}
 
@@ -3360,7 +3216,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun openPanel(t: Int) {
 		if (cur?.opened != true) return
-		if (notesOpen() && !noteFloat) hideNotebook()
+		if (notesOpen() && !effectiveNoteFloat()) hideNotebook()
 		val wasOpen = panel.visibility == View.VISIBLE
 		panel.visibility = View.VISIBLE
 		val lp = panel.layoutParams as FrameLayout.LayoutParams
@@ -3925,9 +3781,9 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		fun run(f: () -> Unit) { dlg?.dismiss(); f() }
 		val grid = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
 		// Everything that is not in the bottom bar, then Settings.
-		val bar = Store.mainBar(c)
+		val bar = dockVisibleIds
 		val tiles = ArrayList<Triple<Int, String, () -> Unit>>()
-		for (id in Store.BAR_ITEMS) if (id !in bar && id !in setOf("contents", "goto", "search", "mask")) tiles.add(Triple(Store.itemIcon(id), Store.itemLabel(id)) { run { runItem(id, null) } })
+		for (id in Store.BAR_ITEMS) if (id !in bar) tiles.add(Triple(Store.itemIcon(id), Store.itemLabel(id)) { run { runItem(id, null) } })
 		tiles.add(Triple(R.drawable.ic_settings, "Settings") { run { startActivity(Intent(c, SettingsActivity::class.java)) } })
 		var r: LinearLayout? = null
 		for ((k, t) in tiles.withIndex()) {
@@ -4134,7 +3990,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		// Floating: drag the notebook by its top.
 		var dx = 0f; var dy = 0f
 		val dragHeader = View.OnTouchListener { _, ev ->
-			if (!noteFloat) return@OnTouchListener false
+			if (!effectiveNoteFloat()) return@OnTouchListener false
 			when (ev.actionMasked) {
 				android.view.MotionEvent.ACTION_DOWN -> { dx = noteBox.translationX - ev.rawX; dy = noteBox.translationY - ev.rawY }
 				android.view.MotionEvent.ACTION_MOVE -> {
@@ -4152,6 +4008,10 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 		notePages = PageScrollView(c)
 		notePages.listener = Router(notePages)
 		notePages.onTouchStart = { focusPane(true) }
+		notePages.inputMode=Store.inputMode(c)
+		notePages.notebookGesture=Store.notebookGesture(c)
+		notePages.onNotebookGesture={ toggleNotebook() }
+		notePages.lCaptureEnabled=Store.lCapture(c); notePages.onLCapture={ capture(it) }
 		notePages.onBlankTap = { page, x, y ->
 			if (!notesActive || notebookClosing || !noteTyping || noteDoc?.opened != true) false
 			else {
@@ -4191,17 +4051,20 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	}
 
 	/** Puts the notebook beside the book (docked) or over it (floating), between the top and bottom bars. */
+	private fun effectiveNoteFloat() = noteFloat || root.width < Ui.dp(this, 600f)
+
 	private fun placeNotebookPane() {
-		if (!::noteBox.isInitialized || root.width <= 0 || root.height <= 0) return
+		if (!::noteBox.isInitialized || !::bottomBar.isInitialized || root.width <= 0 || root.height <= 0) return
 		val open = noteBox.visibility == View.VISIBLE
+		if (noteBox.clipToOutline != effectiveNoteFloat() || noteBox.background == null) { noteBox.background = if (effectiveNoteFloat()) FloatingWindow.background(this) else android.graphics.drawable.ColorDrawable(Ui.PANEL); noteBox.clipToOutline = effectiveNoteFloat() }
 		val top = if (barsShown) topWrap.height else 0
 		val bottom = if (barsShown) bottomBar.height else 0
 		val lp = noteBox.layoutParams as FrameLayout.LayoutParams
 		val mlp = mainPages.layoutParams as FrameLayout.LayoutParams
 		var right = if (panel.visibility == View.VISIBLE && isWide()) panel.layoutParams.width else 0
-		if (open && !noteFloat) {
+		if (open && !effectiveNoteFloat()) {
 			if (panel.visibility == View.VISIBLE) { panel.visibility = View.GONE; hideKeyboard(); right = 0 }
-			val w = (root.width * Store.notebookWidth(this)).toInt()
+			val w = (root.width * Store.notebookWidth(this)).toInt().coerceIn(Ui.dp(this,240f),maxOf(Ui.dp(this,240f),root.width-Ui.dp(this,300f)))
 			if (lp.width != w || lp.topMargin != top || lp.bottomMargin != bottom || lp.gravity != Gravity.END || lp.height != Ui.MATCH) {
 				lp.width = w; lp.height = Ui.MATCH; lp.gravity = Gravity.END; lp.topMargin = top; lp.bottomMargin = bottom
 				noteBox.layoutParams = lp
@@ -4237,7 +4100,6 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 	/** Makes the book (false) or the notebook (true) the side the tools and bars work on. */
 	private fun focusPane(notes: Boolean) {
 		if (notesActive == notes) return
-		pendingCallout = null; pendingCalloutNote = null
 		closePopup(); previewKey = null
 		if (notes && (notebookClosing || !notesOpen() || noteDoc?.opened != true)) return
 		if (editor.visibility == View.VISIBLE) closeEditor(true)
@@ -4429,13 +4291,13 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 
 	private fun showNotebookPane() {
 		closePopup()
-		if (!noteFloat && panel.visibility == View.VISIBLE) closePanel()
+		if (!effectiveNoteFloat() && panel.visibility == View.VISIBLE) closePanel()
 		notePages.resumePreviews()
 		if (noteBox.visibility != View.VISIBLE) {
 			noteBox.visibility = View.VISIBLE
 			noteBox.alpha = 0f
-			noteBox.translationX = if (noteFloat) noteBox.translationX else 0f
-			noteBox.animate().alpha(1f).setDuration(140).start()
+			noteBox.translationX = if (effectiveNoteFloat()) noteBox.translationX else 0f
+			UiMotion.reveal(noteBox,220)
 		}
 		markNotebookFocus()
 		root.post { placeNotebookPane() }
@@ -4920,7 +4782,7 @@ class ReaderActivity : Activity(), PageScrollView.Listener, PageSlider.Listener 
 					lp.topMargin = lp.topMargin.coerceIn(0, maxOf(0, root.height - lp.height)); v.layoutParams = lp
 				}
 				updateSelBar()
-				root.post { if (!isDestroyed) { applyBarGeometry(); placeNotebookPane() } }
+				root.post { if (!isDestroyed) { applyBarGeometry(); placeNotebookPane(); fillToolStrip() } }
 			}
 		})
 	}

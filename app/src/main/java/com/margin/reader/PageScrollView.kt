@@ -80,6 +80,21 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	var screenDy = 0f
 	/** A finger went down on this view (the reader makes it the active one). */
 	var onTouchStart: (() -> Unit)? = null
+	var inputMode = 0
+	private var penKnown = false
+	private var activePenId = -1
+	private var contactCanAnnotate = true
+	private var temporaryEraser: Tool? = null
+	private var ignoreRemainingContacts=false
+	var notebookGesture=false
+	var onNotebookGesture: (() -> Unit)? = null
+	private var tripleStart: Pair<Float,Float>?=null
+	var lCaptureEnabled=false
+	var onLCapture: ((RectF)->Unit)?=null
+	private var lStart: Pair<Float,Float>?=null
+	private var lCorner: Pair<Float,Float>?=null
+	private var lInvalid=false
+	var inkOpacity=1f
 	var onBlankTap: ((Int, Float, Float) -> Boolean)? = null
 	var readOnly = false
 	var marginMarkers = true
@@ -993,7 +1008,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				// A small dot at the end of highlights that have a note.
 				annots[i]?.let { ls ->
 					for (an in ls) if (an.isMarkup && an.contents.isNotBlank() && an.quads.isNotEmpty()) drawNoteDot(canvas, i, an)
-					for (an in ls) if (an.isCallout && !an.hidden && (calloutMode == 1 || (an.obj?.mode ?: 0) in 1..2) && editPreview?.first != i && (an.obj?.mode != 1 || !marginMarkers)) drawMark(canvas, i, an)
 				}
 			}
 			canvas.restore()
@@ -1242,7 +1256,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				canvas.drawCircle(r.right, r.bottom, Ui.dpf(context, 8f), ringPaint)
 				canvas.drawCircle(r.right, r.bottom, Ui.dpf(context, 6f), handlePaint)
 			}
-			if (o != null && !o.locked && dragging != 6) {
+			if (o != null && !sa.second.isCallout && !o.locked && dragging != 6) {
 				val box = RectF(psx(p, o.box.left), psy(p, o.box.top), psx(p, o.box.right), psy(p, o.box.bottom))
 				if (o.isText) canvas.drawCircle(box.right, box.centerY(), Ui.dpf(context, 6f), handlePaint)
 				if (o.mode == 3) for ((x,y) in o.anchors) { canvas.drawCircle(psx(p,x),psy(p,y),Ui.dpf(context,7f),ringPaint); canvas.drawCircle(psx(p,x),psy(p,y),Ui.dpf(context,5f),handlePaint) }
@@ -1278,7 +1292,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			val x1 = psx(strokePage, shape1x); val y1 = psy(strokePage, shape1y)
 			dotPaint.color = Ui.ACCENT
 			canvas.drawCircle(x0, y0, Ui.dpf(context, 4f), dotPaint)
-			if (placeKind == "callout") canvas.drawLine(x0, y0, x1, y1, dashPaint)
 			val bw = Ui.dpf(context, 90f); val bh = Ui.dpf(context, 30f)
 			canvas.drawRoundRect(RectF(x1 - bw / 2f, y1 - bh / 2f, x1 + bw / 2f, y1 + bh / 2f), Ui.dpf(context, 4f), Ui.dpf(context, 4f), dashPaint)
 		}
@@ -1301,7 +1314,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			}
 		}
 		if (dragging == 4 && stroke.size >= 4 && strokePage >= 0) {
-			inkPaint.color = if (tool == Tool.HPEN) (toolColour and 0x00FFFFFF) or 0x66000000 else toolColour
+			inkPaint.color = (toolColour and 0x00FFFFFF) or ((inkOpacity.coerceIn(0f,1f)*255).toInt() shl 24)
 			inkPaint.strokeWidth = maxOf(1f, penWidth * scaleOf(strokePage))
 			path.reset()
 			path.moveTo(psx(strokePage, stroke[0]), psy(strokePage, stroke[1]))
@@ -1585,7 +1598,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			if (o != null) {
 				val selected = selectedAnnot?.second?.id == an.id
 				val b = RectF(o.box)
-				if (an.isCallout && o.mode in 1..2) {
+				if (Store.CALLOUT_UI_ENABLED && an.isCallout && o.mode in 1..2) {
 					val x0 = if (o.hasTip) o.tipX else o.box.left; val y0 = if (o.hasTip) o.tipY else o.box.top
 					val w = ((markWidths[an.id] ?: Ui.dpf(context,80f)) + Ui.dpf(context,6f)) / scaleOf(p)
 					val marker = RectF(x0-slop,y0-slop,x0+w+slop,y0+Ui.dpf(context,20f)/scaleOf(p)+slop)
@@ -1702,15 +1715,15 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				val cr0 = an?.obj?.let { Art.chipRect(it) }
 				if (an != null && cr0 != null && RectF(cr0).apply { inset(-3f, -3f) }.contains(pt.second, pt.third)) { onBackChip?.invoke(pt.first, an); return true }
 			}
-			if (tool == Tool.NOTE && pt != null && onPageArea(e.x, e.y)) {
+			if (tool == Tool.NOTE && contactCanAnnotate && pt != null && onPageArea(e.x, e.y)) {
 				listener?.onPlaceNote(pt.first, pt.second, pt.third)
 				return true
 			}
 			if (selection != null || selectedAnnot != null) {
 				val an = pt?.let { annotAt(it.first, it.second, it.third) }
 				val sel = selectedAnnot
-				// Tapping the box of the selected callout / text box opens it for writing.
-				if (an != null && sel != null && pt != null && sel.first == pt.first && sel.second.id == an.id && an.obj?.isText == true && an.obj.box.contains(pt.second, pt.third)) {
+				// Only typewriter boxes use direct editing. Notes and text boxes are read-first.
+				if (an != null && sel != null && pt != null && sel.first == pt.first && sel.second.id == an.id && an.obj?.kind == Obj.TYPEWRITER && an.obj.box.contains(pt.second, pt.third)) {
 					listener?.onEditSelected(); return true
 				}
 				if (an != null && pt != null) selectAnnot(pt.first, an) else { clearSelection(); if (pt != null && !readOnly && tool == Tool.NONE && annots.containsKey(pt.first) && onPageArea(e.x, e.y)) onBlankTap?.invoke(pt.first, pt.second, pt.third) }
@@ -1827,7 +1840,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		}
 		// A selected object's handles (callout tip, width, picture corner), or dragging a selected object.
 		val sa = selectedAnnot
-		if (sa != null) {
+		if (sa != null && !sa.second.isCallout) {
 			val p = sa.first
 			val o = sa.second.obj
 			if (o != null && !o.locked) {
@@ -1876,6 +1889,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				}
 			}
 		}
+		if (!contactCanAnnotate) return false
 		val pt = toPage(ev.x, ev.y) ?: return false
 		when (tool) {
 			Tool.HIGHLIGHTER, Tool.SELECT -> {
@@ -2121,9 +2135,99 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	}
 
 	override fun onTouchEvent(ev: MotionEvent): Boolean {
+		if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+			ignoreRemainingContacts=false
+			tripleStart=null
+			onTouchStart?.invoke()
+			val pen = InputController.isPen(ev)
+			if (pen) penKnown = true
+			contactCanAnnotate = InputController.permits(inputMode,penKnown,pen)
+			activePenId = if (pen) ev.getPointerId(0) else -1
+			if (ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER && !readOnly) {
+				temporaryEraser = tool; tool = Tool.ERASER
+			}
+		}
+		// Opt-in, stylus-only L capture starts in a blank area in Gesture/Select mode.
+		if(ev.actionMasked==MotionEvent.ACTION_DOWN) {
+			lStart=null; lCorner=null; lInvalid=false
+			if(lCaptureEnabled && tool==Tool.SELECT && activePenId>=0 && selection==null && selectedAnnot==null) {
+				val pt=toPage(ev.x,ev.y)
+				val tp=pt?.let { texts[it.first] }
+				if(pt!=null && tp!=null && charAt(tp,pt.second,pt.third-4f,22f)<0) {
+					lStart=Pair(ev.x,ev.y); parent?.requestDisallowInterceptTouchEvent(true); return true
+				}
+			}
+		}
+		val ls=lStart
+		if(ls!=null) {
+			val i=ev.findPointerIndex(activePenId)
+			if(i<0 || ev.actionMasked==MotionEvent.ACTION_CANCEL) { lStart=null; finishPenContact(); return true }
+			if(ev.actionMasked==MotionEvent.ACTION_POINTER_DOWN || (ev.actionMasked==MotionEvent.ACTION_POINTER_UP && ev.actionIndex!=i)) return true
+			val x=ev.getX(i); val y=ev.getY(i)
+			val threshold=Ui.dpf(context,48f)
+			val corner=lCorner
+			if(corner==null) {
+				if(kotlin.math.abs(x-ls.first)>threshold*.5f) lInvalid=true
+				if(kotlin.math.abs(y-ls.second)>=threshold && !lInvalid) lCorner=Pair(x,y)
+			} else if(kotlin.math.abs(x-corner.first)<threshold*.5f && kotlin.math.abs(y-ls.second)>kotlin.math.abs(corner.second-ls.second)) {
+				lCorner=Pair(x,y)
+			}
+			if(ev.actionMasked==MotionEvent.ACTION_UP || ev.actionMasked==MotionEvent.ACTION_POINTER_UP) {
+				val bend=lCorner
+				if(!lInvalid && bend!=null && kotlin.math.abs(x-bend.first)>=threshold && kotlin.math.abs(y-bend.second)<threshold*.65f) {
+					val r=RectF(minOf(ls.first,x)+screenDx,minOf(ls.second,y)+screenDy,maxOf(ls.first,x)+screenDx,maxOf(ls.second,y)+screenDy)
+					onLCapture?.invoke(r)
+				}
+				lStart=null; if(ev.actionMasked==MotionEvent.ACTION_POINTER_UP) ignoreRemainingContacts=true; finishPenContact()
+			}
+			return true
+		}
+		if(ignoreRemainingContacts) { if(ev.actionMasked==MotionEvent.ACTION_UP || ev.actionMasked==MotionEvent.ACTION_CANCEL) ignoreRemainingContacts=false; return true }
+		if (activePenId >= 0 && ev.actionMasked != MotionEvent.ACTION_DOWN && dragging != 0) {
+			val idx = ev.findPointerIndex(activePenId)
+			if (idx >= 0) {
+				if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) return true
+				if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP && ev.actionIndex != idx) return true
+				val action=if(ev.actionMasked==MotionEvent.ACTION_POINTER_UP) MotionEvent.ACTION_UP else ev.actionMasked
+				val single=MotionEvent.obtain(ev.downTime,ev.eventTime,action,ev.getX(idx),ev.getY(idx),ev.metaState)
+				if(ev.actionMasked==MotionEvent.ACTION_POINTER_UP) ignoreRemainingContacts=true
+				try { return handleTouch(single) } finally {
+					if(single.actionMasked == MotionEvent.ACTION_UP || single.actionMasked == MotionEvent.ACTION_CANCEL) finishPenContact()
+					single.recycle()
+				}
+			}
+		}
+		if(notebookGesture && activePenId<0 && tool==Tool.NONE && dragging==0) {
+			if(ev.actionMasked==MotionEvent.ACTION_POINTER_DOWN && ev.pointerCount==3 && (0 until 3).all { ev.getToolType(it)==MotionEvent.TOOL_TYPE_FINGER }) {
+				tripleStart=Pair((0 until 3).map { ev.getX(it) }.average().toFloat(),(0 until 3).map { ev.getY(it) }.average().toFloat())
+				val cancel=MotionEvent.obtain(ev); cancel.action=MotionEvent.ACTION_CANCEL
+				scales.onTouchEvent(cancel); gestures.onTouchEvent(cancel); cancel.recycle()
+				return true
+			}
+			val start=tripleStart
+			if(start!=null) {
+				if(ev.actionMasked==MotionEvent.ACTION_MOVE && ev.pointerCount==3) {
+					val dx=(0 until 3).map { ev.getX(it) }.average().toFloat()-start.first
+					val dy=(0 until 3).map { ev.getY(it) }.average().toFloat()-start.second
+					if(kotlin.math.abs(dy)>Ui.dpf(context,85f) && kotlin.math.abs(dy)>2*kotlin.math.abs(dx)) {
+						tripleStart=null; ignoreRemainingContacts=true; onNotebookGesture?.invoke()
+					}
+				} else if(ev.actionMasked!=MotionEvent.ACTION_MOVE) { tripleStart=null; ignoreRemainingContacts=ev.actionMasked!=MotionEvent.ACTION_UP && ev.actionMasked!=MotionEvent.ACTION_CANCEL }
+				return true
+			}
+		}
+		try { return handleTouch(ev) } finally {
+			if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) finishPenContact()
+		}
+	}
+	private fun finishPenContact() {
+		activePenId=-1
+		temporaryEraser?.let { tool=it }
+		temporaryEraser=null
+	}
+	private fun handleTouch(ev: MotionEvent): Boolean {
 		when (ev.actionMasked) {
 			MotionEvent.ACTION_DOWN -> {
-				onTouchStart?.invoke()
 				settled = false
 				removeCallbacks(settle)
 				longPressDrag = false

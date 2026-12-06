@@ -15,14 +15,49 @@ class StabilityChecks(unittest.TestCase):
         self.assertIn("W / cw",s)
         self.assertIn("Navigation overlays must never resize",s)
         self.assertIn("top + cell * step",s)
-    def test_manual_callout(self):
+    def test_callout_authoring_retired(self):
         s=self.text("ReaderActivity.kt")
         self.assertNotIn("Art.places(",s)
-        self.assertIn("Tap where you want the callout card",s)
-        self.assertIn("RectF(bx, by, bx + 110f, by + 22f)",s)
-        self.assertIn("if (o.kind == Obj.CALLOUT) Art.fit(o)",s)
-        self.assertIn("Remove anchor…",s)
-        self.assertIn("CALLOUT_UI_ENABLED = true",self.text("Store.kt"))
+        for name in ["newCallout","convertCallout","backToNote","showOnPage"]:
+            self.assertNotIn("fun "+name+"(",s)
+        self.assertIn("CALLOUT_UI_ENABLED = false",self.text("Store.kt"))
+        self.assertIn("kind != Obj.TEXTBOX && kind != Obj.TYPEWRITER",s)
+        self.assertNotIn("fun noteToCallout(",self.text("PdfEngine.kt"))
+    def test_adaptive_toolbar_and_preset(self):
+        s=self.text("ReaderActivity.kt")
+        self.assertIn("AnnotationToolbar.visible(",s)
+        self.assertIn("actions.drop(capacity)",s)
+        self.assertIn("placeToolPalette()",s)
+        self.assertIn("Store.setInkWidth",s)
+        self.assertIn("Store.inkOpacity(this",s)
+        self.assertIn('optDouble("width"',self.text("Store.kt"))
+    def test_pen_ownership(self):
+        s=self.text("PageScrollView.kt")
+        self.assertIn("findPointerIndex(activePenId)",s)
+        self.assertIn("ignoreRemainingContacts",s)
+        self.assertIn("InputController.permits",s)
+        self.assertIn("temporaryEraser",s)
+    def test_read_first_and_grouped_editor(self):
+        s=self.text("ReaderActivity.kt")
+        self.assertIn("showViewer(emptyList()",s)
+        self.assertIn("setTextIsSelectable(true)",s)
+        self.assertIn("editorGroup == 1",s)
+        self.assertIn("editorGroup == 2",s)
+        self.assertIn("editorGroup != 3",s)
+        self.assertIn("effectiveNoteFloat()",s)
+    def test_optional_gestures(self):
+        s=self.text("PageScrollView.kt")
+        self.assertIn("ev.pointerCount==3",s)
+        self.assertIn("onNotebookGesture?.invoke()",s)
+        self.assertIn("onLCapture?.invoke(r)",s)
+        self.assertIn('getBoolean("notebookGesture",false)',self.text("Store.kt"))
+        self.assertIn('getBoolean("lCapture",false)',self.text("Store.kt"))
+    def test_motion_and_version(self):
+        self.assertIn("ANIMATOR_DURATION_SCALE",self.text("UiMotion.kt"))
+        self.assertIn("Store.motion(c)==2",self.text("UiMotion.kt"))
+        gradle=(D.parents[5]/"build.gradle").read_text()
+        self.assertIn("versionCode 13",gradle)
+        self.assertIn("versionName '1.0.2'",gradle)
     def test_rotation_geometry(self):
         s=self.text("ReaderActivity.kt")
         r=s[s.index("override fun onConfigurationChanged"):s.index("override fun onTrimMemory")]

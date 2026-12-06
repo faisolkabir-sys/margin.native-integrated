@@ -103,6 +103,17 @@ class SettingsActivity : Activity() {
 
 		body.addView(card().apply { addView(Sheets.switchRow(c, "Highlighter: a line down the margin highlights the lines beside it", Store.marginHighlight(c)) { Store.setMarginHighlight(c, it) }) })
 
+		body.addView(header("ANNOTATION INPUT"))
+		body.addView(card().apply {
+			addView(Ui.text(c,"Drawing input",14f))
+			addView(Sheets.segment(c,arrayOf("Auto","Stylus only","Both"),Store.inputMode(c)) { Store.setInputMode(c,it) })
+			addView(Sheets.switchRow(c,"Three-finger vertical swipe toggles notebook",Store.notebookGesture(c)) { Store.setNotebookGesture(c,it) })
+			addView(Sheets.switchRow(c,"Stylus L gesture captures a region in Gesture mode (start in blank area)",Store.lCapture(c)) { Store.setLCapture(c,it) })
+			addView(Ui.text(c,"Palette position",14f))
+			addView(Sheets.segment(c,arrayOf("Top","Bottom","Left","Right"),Store.toolbarPosition(c)) { Store.setToolbarPosition(c,it) })
+			addView(Ui.text(c,"Interface motion",14f))
+			addView(Sheets.segment(c,arrayOf("Smooth","Fast","Off"),Store.motion(c)) { Store.setMotion(c,it) })
+		})
 		/* ---------- reading ---------- */
 		body.addView(header("READING"))
 		val rd = card()

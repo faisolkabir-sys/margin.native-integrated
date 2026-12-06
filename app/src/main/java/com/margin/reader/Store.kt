@@ -313,20 +313,25 @@ object Store {
 	fun setToolColour(ctx: Context, tool: String, i: Int) = prefs(ctx).edit().putInt("tc_" + tool, i).apply()
 
 	/** A saved pen style: kind 0 pen, 1 highlighter pen; one of the four colours; thin or thick. */
-	class PenStyle(val kind: Int, val colour: Int, val wide: Boolean)
+	fun inkWidth(c: Context,key: String) = prefs(c).getFloat("inkWidth_"+key,if(key=="hpen") 12f else if(penWide(c)) 4f else 1.5f).coerceIn(.5f,20f)
+	fun setInkWidth(c: Context,key: String,v: Float) = prefs(c).edit().putFloat("inkWidth_"+key,v.coerceIn(.5f,20f)).apply()
+	fun inkOpacity(c: Context,key: String) = prefs(c).getFloat("inkOpacity_"+key,if(key=="hpen") .35f else 1f).coerceIn(.05f,1f)
+	fun setInkOpacity(c: Context,key: String,v: Float) = prefs(c).edit().putFloat("inkOpacity_"+key,v.coerceIn(.05f,1f)).apply()
+	class PenStyle(val kind: Int, val colour: Int, val wide: Boolean, val width: Float = if(kind==1) 12f else if(wide) 4f else 1.5f, val opacity: Float = if(kind==1) .35f else 1f)
 
 	fun penStyles(ctx: Context): MutableList<PenStyle> {
+		if (!prefs(ctx).contains("penStyles")) return mutableListOf(PenStyle(0,0,false),PenStyle(0,1,false),PenStyle(1,0,false))
 		val out = ArrayList<PenStyle>()
 		try {
 			val a = JSONArray(prefs(ctx).getString("penStyles", "[]"))
-			for (i in 0 until a.length()) { val o = a.getJSONObject(i); out.add(PenStyle(o.getInt("k"), o.getInt("c"), o.getBoolean("w"))) }
+			for (i in 0 until a.length()) { val o = a.getJSONObject(i); val k=o.getInt("k"); val w=o.getBoolean("w"); out.add(PenStyle(k,o.getInt("c"),w,o.optDouble("width",if(k==1) 12.0 else if(w) 4.0 else 1.5).toFloat(),o.optDouble("opacity",if(k==1) .35 else 1.0).toFloat())) }
 		} catch (_: Throwable) { }
 		return out
 	}
 
 	fun setPenStyles(ctx: Context, l: List<PenStyle>) {
 		val a = JSONArray()
-		for (x in l) a.put(JSONObject().put("k", x.kind).put("c", x.colour).put("w", x.wide))
+		for (x in l) a.put(JSONObject().put("k", x.kind).put("c", x.colour).put("w", x.wide).put("width",x.width.toDouble()).put("opacity",x.opacity.toDouble()))
 		prefs(ctx).edit().putString("penStyles", a.toString()).apply()
 	}
 
@@ -475,8 +480,21 @@ object Store {
 
 	/* ---------- the bottom bar and the long-press menus, arranged in Settings ---------- */
 
-	// Enabled in phases 30–36 validation candidate; device acceptance required before release.
-	const val CALLOUT_UI_ENABLED = true
+	// Annotation interaction preferences.
+	fun inputMode(c: Context) = prefs(c).getInt("annotationInputMode",0).coerceIn(0,2)
+	fun setInputMode(c: Context, mode: Int) = prefs(c).edit().putInt("annotationInputMode",mode.coerceIn(0,2)).apply()
+	fun toolbarPosition(c: Context) = prefs(c).getInt("annotationPalettePosition",0).coerceIn(0,3)
+	fun setToolbarPosition(c: Context, position: Int) = prefs(c).edit().putInt("annotationPalettePosition",position.coerceIn(0,3)).apply()
+	fun motion(c: Context) = prefs(c).getInt("interfaceMotion",0).coerceIn(0,2)
+	fun setMotion(c: Context, mode: Int) = prefs(c).edit().putInt("interfaceMotion",mode.coerceIn(0,2)).apply()
+
+	fun notebookGesture(c: Context) = prefs(c).getBoolean("notebookGesture",false)
+	fun setNotebookGesture(c: Context, enable: Boolean) = prefs(c).edit().putBoolean("notebookGesture",enable).apply()
+
+	fun lCapture(c: Context) = prefs(c).getBoolean("lCapture",false)
+	fun setLCapture(c: Context, enable: Boolean) = prefs(c).edit().putBoolean("lCapture",enable).apply()
+
+	const val CALLOUT_UI_ENABLED = false
 
 	fun initialRenderBatch(ctx: Context) = prefs(ctx).getInt("initialRenderBatch", 30).coerceIn(30, 100)
 	fun setInitialRenderBatch(ctx: Context, count: Int) = prefs(ctx).edit().putInt("initialRenderBatch", count.coerceIn(30, 100)).apply()

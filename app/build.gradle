@@ -9,8 +9,8 @@ android {
 		applicationId 'com.margin.reader'
 		minSdk 22
 		targetSdk 34
-		versionCode 12
-		versionName '1.0.1'
+		versionCode 13
+		versionName '1.0.2'
 	}
 	signingConfigs {
 		// The same fixed debug key every build, so updates install over the old app and keep its data.

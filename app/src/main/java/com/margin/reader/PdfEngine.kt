@@ -1435,62 +1435,6 @@ class PdfEngine(private val ctx: Context) {
 		}
 	}
 
-	/* ----- a note shown on the page as a callout, and back ----- */
-
-	/** Turns a sticky note or a highlight's note into a callout (the highlight stays, without its note). */
-	fun noteToCallout(page: Int, id: Int, o: Obj, onDone: (List<Annot>?, Int) -> Unit) = edit(page, "Show on page", onDone) { pg ->
-		val a = findAnnot(pg, id) ?: throw IllegalStateException("note not found")
-		val ao = a.getObject()
-		o.text = a.contents ?: ""
-		o.style = TextStyle.parse(str(ao, TextStyle.KEY)) ?: o.style
-		val n = pg.createAnnotation(PDFAnnotation.TYPE_FREE_TEXT)
-		copyPics(a, n)
-		copyKeys(a, n)
-		if (a.type == PDFAnnotation.TYPE_TEXT) {
-			// Replies follow the callout.
-			for (x in pg.annotations ?: emptyArray()) {
-				val irt = try { x.getObject().get("IRT") } catch (_: Throwable) { null }
-				if (irt != null && !irt.isNull && irt.asIndirect() == id) x.getObject().put("IRT", n.getObject())
-			}
-			o.src = 0
-			pg.deleteAnnotation(a)
-		} else {
-			o.src = id
-			a.setContents("")
-			for (k in arrayOf(PICS, FILES, NoteLink.KEY, TextStyle.KEY, "RC")) ao.delete(k)
-			upd(a)
-		}
-		writeObj(pg, n, o)
-	}
-
-	/** Turns a callout back into a note: into its highlight if it came from one, else a sticky note at its point. */
-	fun calloutToNote(page: Int, id: Int, icon: String, onDone: (List<Annot>?, Int) -> Unit) = edit(page, "Back to note", onDone) { pg ->
-		val a = findAnnot(pg, id) ?: throw IllegalStateException("not found")
-		val o = readOne(a)?.obj ?: throw IllegalStateException("not a callout")
-		val src = if (o.src != 0) findAnnot(pg, o.src) else null
-		val target: PDFAnnotation
-		if (src != null) target = src
-		else {
-			target = pg.createAnnotation(PDFAnnotation.TYPE_TEXT)
-			val x = if (o.hasTip) o.tipX else o.box.left
-			val y = if (o.hasTip) o.tipY else o.box.top
-			target.setRect(Rect(x - 10f, y - 10f, x + 10f, y + 10f))
-			try { target.setIcon(icon) } catch (_: Throwable) { }
-			target.setColor(rgbFloats(o.color))
-			for (x2 in pg.annotations ?: emptyArray()) {
-				val irt = try { x2.getObject().get("IRT") } catch (_: Throwable) { null }
-				if (irt != null && !irt.isNull && irt.asIndirect() == id) x2.getObject().put("IRT", target.getObject())
-			}
-		}
-		if (o.text.isNotEmpty()) writeText(target, o.text, o.style)
-		copyPics(a, target)
-		copyKeys(a, target)
-		stamp(target)
-		upd(target)
-		pg.deleteAnnotation(a)
-		idOf(target)
-	}
-
 	/* ----- what Margin leaves out when drawing (compact callouts, the object being edited) ----- */
 
 	/** 0 draw callouts, 1 or 2 leave them out (compact or hidden in Margin; the PDF keeps them). */
@@ -1511,9 +1455,7 @@ class PdfEngine(private val ctx: Context) {
 
 	private fun filtered(p: Page): DisplayList? {
 		val pg = p as? PDFPage ?: return null
-		if (calloutMode == 0 && skipIds.isEmpty() && !(pg.annotations ?: emptyArray()).any { a ->
-			a.type == PDFAnnotation.TYPE_FREE_TEXT && (Obj.parse(str(a.getObject(), Obj.KEY), "")?.mode ?: 0) in 1..2
-		}) return null
+		if (skipIds.isEmpty()) return null
 		val dl = DisplayList(pg.bounds)
 		val dev = com.artifex.mupdf.fitz.DisplayListDevice(dl)
 		val id = Matrix.Identity()
@@ -1523,10 +1465,6 @@ class PdfEngine(private val ctx: Context) {
 				try {
 					if (a.type == PDFAnnotation.TYPE_POPUP || (a.flags and (PDFAnnotation.IS_HIDDEN or PDFAnnotation.IS_NO_VIEW)) != 0) continue
 					if (idOf(a) in skipIds) continue
-					if (a.type == PDFAnnotation.TYPE_FREE_TEXT) {
-						val o = Obj.parse(str(a.getObject(), Obj.KEY), "")
-						if (o?.kind == Obj.CALLOUT && (calloutMode != 0 || o.mode in 1..2)) continue
-					}
 					a.run(dev, id, null)
 				} catch (_: Throwable) { }
 			}

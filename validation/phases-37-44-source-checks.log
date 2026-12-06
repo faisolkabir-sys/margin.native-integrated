@@ -1,0 +1,18 @@
+test_adaptive_toolbar_and_preset (__main__.StabilityChecks.test_adaptive_toolbar_and_preset) ... ok
+test_atomic_full_save_and_close (__main__.StabilityChecks.test_atomic_full_save_and_close) ... ok
+test_callout_authoring_retired (__main__.StabilityChecks.test_callout_authoring_retired) ... ok
+test_drawables_exist (__main__.StabilityChecks.test_drawables_exist) ... ok
+test_motion_and_version (__main__.StabilityChecks.test_motion_and_version) ... ok
+test_optional_gestures (__main__.StabilityChecks.test_optional_gestures) ... ok
+test_pdf_margin_has_no_reserved_gutter (__main__.StabilityChecks.test_pdf_margin_has_no_reserved_gutter) ... ok
+test_pen_ownership (__main__.StabilityChecks.test_pen_ownership) ... ok
+test_read_first_and_grouped_editor (__main__.StabilityChecks.test_read_first_and_grouped_editor) ... ok
+test_rotation_geometry (__main__.StabilityChecks.test_rotation_geometry) ... ok
+test_save_barrier (__main__.StabilityChecks.test_save_barrier) ... ok
+test_snapshot_export (__main__.StabilityChecks.test_snapshot_export) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.017s
+
+OK
+Parsed 82 XML resource/manifest files successfully.
