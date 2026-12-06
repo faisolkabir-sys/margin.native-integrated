@@ -86,9 +86,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		set(value) {
 			if (field == value) return
 			field = value
-			dropPatches()
-			jobs.keys.filter { it.startsWith("f") || it.startsWith("p") }.forEach { jobs.remove(it)?.cancel() }
-			relayout(); invalidate()
+			invalidate() // Navigation overlays must never resize the PDF canvas.
 		}
 	/** Highlighter: a line down the margin highlights the lines beside it. */
 	var marginHighlight = true
@@ -338,7 +336,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		firstShown = false
 		currentPage = -1
 		engine = null
-		resizeAnchor = null
 		n = 0
 		dragging = 0
 		scroller.forceFinished(true)
@@ -508,35 +505,21 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	}
 
 
-	private data class ReadingAnchor(val page: Int, val x: Float, val y: Float, val fx: Float, val fy: Float)
-	private var resizeAnchor: ReadingAnchor? = null
-	private fun readingAnchor(viewW: Int = width, viewH: Int = height): ReadingAnchor? {
-		if (n <= 0 || pr.size != n*4 || viewW <= 0 || viewH <= 0 || ps.size != n || zoom <= 0f) return null
-		val fx = .5f; val fy = if (paged) .5f else .35f
-		val bx = offX + viewW * fx / zoom; val by = offY + viewH * fy / zoom
-		val page = if (!paged) pageAtY(by) else {
-			val per = if (layoutMode == Store.TWO) 2 else 1
-			val first = ((bx / viewW).toInt() * per).coerceIn(0,n-1)
-			if (per == 2 && first+1<n && bx > pr[first*4+2]) first+1 else first
-		}
-		val k=ps[page]
-		if (!k.isFinite() || k <= 0f) return null
-		return ReadingAnchor(page, cr[page*4] + (bx-pr[page*4])/k, cr[page*4+1] + (by-pr[page*4+1])/k, fx, fy)
-	}
-
 	private fun relayout() {
 		val e = engine ?: return
 		if (width == 0 || height == 0 || n == 0) return
 		// Remember where we are, as a page and a fraction of it.
-		val anchor = pendingPage
-		val frac = pendingFrac
-		val held = if (anchor < 0) resizeAnchor ?: readingAnchor() else null
-		resizeAnchor = null
+		var anchor = pendingPage
+		var frac = pendingFrac
+		if (anchor < 0 && pr.size == n * 4) {
+			anchor = pageAtScreenCenter()
+			val h = pr[anchor * 4 + 3] - pr[anchor * 4 + 1]
+			frac = if (!paged && h > 0f) (offY - pr[anchor * 4 + 1]) / h else 0f
+		}
 		val W = width.toFloat()
 		val H = height.toFloat()
-		val gutter = if (marginMarkers && !readOnly) minOf(Ui.dpf(context, 28f), W / 8f) else 0f
 		if (laidW != width || laidH != height) {
-			if (laidW != 0) { dropPatches(); for ((k, j) in jobs) if (!k.startsWith("t")) { j.cancel(); if (k.startsWith("w") && j.page in warmSeen.indices) warmSeen[j.page] = false }; jobs.keys.removeAll { !it.startsWith("t") } }
+			if (laidW != 0) { fulls.clear(); dropPatches(); for ((k, j) in jobs) if (!k.startsWith("t")) { j.cancel(); if (k.startsWith("w") && j.page in warmSeen.indices) warmSeen[j.page] = false }; jobs.keys.removeAll { !it.startsWith("t") } }
 			laidW = width; laidH = height
 		}
 		if (pr.size != n * 4) { pr = FloatArray(n * 4); ps = FloatArray(n); cr = FloatArray(n * 4) }
@@ -550,15 +533,15 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				for (i in 0 until n) {
 					val cw = cr[i * 4 + 2] - cr[i * 4]
 					val ch = cr[i * 4 + 3] - cr[i * 4 + 1]
-					val s = if (cw > 0f) (W - gutter) / cw else 1f
-					setBox(i, 0f, y, W - gutter, y + ch * s, s)
+					val s = if (cw > 0f) W / cw else 1f
+					setBox(i, 0f, y, W, y + ch * s, s)
 					y += ch * s + gap
 				}
 				contentW = W
 				contentH = maxOf(0f, y - gap)
 			}
 			Store.SINGLE -> {
-				for (i in 0 until n) fitInto(i, i * W + gap, gap, maxOf(1f, W - 2 * gap - gutter), H - 2 * gap, 0)
+				for (i in 0 until n) fitInto(i, i * W + gap, gap, maxOf(1f, W - 2 * gap), H - 2 * gap, 0)
 				contentW = n * W
 				contentH = H
 			}
@@ -569,9 +552,9 @@ class PageScrollView(ctx: Context) : View(ctx) {
 					val b = a + 1
 					val half = (W - 3 * gap) / 2f
 					if (b < n) {
-						fitInto(a, k * W + gap, gap, maxOf(1f, half - gutter), H - 2 * gap, 1)
-						fitInto(b, k * W + 2 * gap + half, gap, maxOf(1f, half - gutter), H - 2 * gap, -1)
-					} else fitInto(a, k * W + gap, gap, maxOf(1f, W - 2 * gap - gutter), H - 2 * gap, 0)
+						fitInto(a, k * W + gap, gap, maxOf(1f, half), H - 2 * gap, 1)
+						fitInto(b, k * W + 2 * gap + half, gap, maxOf(1f, half), H - 2 * gap, -1)
+					} else fitInto(a, k * W + gap, gap, maxOf(1f, W - 2 * gap), H - 2 * gap, 0)
 				}
 				contentW = slots * W
 				contentH = H
@@ -582,10 +565,6 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			if (paged) { offX = slotOf(a) * W; offY = 0f }
 			else offY = pr[a * 4 + 1] + frac * (pr[a * 4 + 3] - pr[a * 4 + 1])
 			pendingPage = -1
-		} else if (held != null && held.page in 0 until n) {
-			val a = held.page
-			offX = if (paged && zoom <= 1.01f) slotOf(a)*W else baseX(a,held.x) - W*held.fx/zoom
-			offY = if (paged && zoom <= 1.01f) 0f else baseY(a,held.y) - H*held.fy/zoom
 		}
 		clamp()
 		reportPage()
@@ -613,9 +592,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private fun slotOf(page: Int) = if (layoutMode == Store.TWO) page / 2 else page
 
 	override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-		resizeAnchor = readingAnchor(oldw, oldh)
 		super.onSizeChanged(w, h, oldw, oldh)
-		scroller.forceFinished(true)
 		relayout()
 	}
 
@@ -832,7 +809,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			for (i in (a - per) until a) if (i >= 0) ask("t", i, thumbW, PdfEngine.P_PREFETCH)
 			if (tool == Tool.HIGHLIGHTER || tool == Tool.SELECT) for (i in a..b) needText(i)
 			for (i in a..b) {
-				if (linkAsked.add(i)) e.links(i) { ls -> if (engine === e) { links[i] = ls; invalidate() } }
+				if (linkAsked.add(i)) e.links(i) { ls -> if (engine === e) links[i] = ls }
 				if (e.isPdf && annotAsked.add(i)) {
 					e.annots(i) { ls -> if (engine === e) { annots[i] = ls; invalidate() } }
 					e.widgets(i) { ws -> if (engine === e) widgets[i] = ws }
@@ -1016,7 +993,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				// A small dot at the end of highlights that have a note.
 				annots[i]?.let { ls ->
 					for (an in ls) if (an.isMarkup && an.contents.isNotBlank() && an.quads.isNotEmpty()) drawNoteDot(canvas, i, an)
-					for (an in ls) if (an.isCallout && !an.hidden && (calloutMode == 1 || (an.obj?.mode ?: 0) in 1..2) && editPreview?.first != i && (an.obj?.mode != 1 || annotationMarkers(i,i).none { marker -> marker.items.any { it.annot?.id == an.id } })) drawMark(canvas, i, an)
+					for (an in ls) if (an.isCallout && !an.hidden && (calloutMode == 1 || (an.obj?.mode ?: 0) in 1..2) && editPreview?.first != i && (an.obj?.mode != 1 || !marginMarkers)) drawMark(canvas, i, an)
 				}
 			}
 			canvas.restore()
@@ -1041,31 +1018,28 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		drawAnnotationMarkers(canvas, a, b)
 	}
 
-	private data class MarkerItem(val annot: PdfEngine.Annot? = null, val link: PdfEngine.PLink? = null) {
-		val rect: RectF get() = annot?.rect ?: link!!.bounds
-		val text: String get() = annot?.text.orEmpty().ifBlank { link?.uri ?: link?.page?.takeIf { it >= 0 }?.let { "Link to page " + (it+1) } ?: "Annotation" }
-	}
-	private data class MarginMarker(val page: Int, val items: List<MarkerItem>, val x: Float, val y: Float)
+	private data class MarginMarker(val page: Int, val items: List<PdfEngine.Annot>, val x: Float, val y: Float)
 	private val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 	private fun annotationMarkers(a: Int, b: Int): List<MarginMarker> {
 		if (!marginMarkers || readOnly || width == 0 || height == 0 || pr.size != n * 4 || n == 0) return emptyList()
-		val r = Ui.dpf(context, 7f)
+		val r = Ui.dpf(context, 11f)
 		val step = Ui.dpf(context, 24f)
 		val result = ArrayList<MarginMarker>()
 		for (p in a..b) {
-			val top = maxOf(r, sy(pr[p * 4 + 1]) + r)
-			val bottom = minOf(height - r, sy(pr[p * 4 + 3]) - r)
-			if (bottom < top) continue
-			val edge = sx(pr[p * 4 + 2])
-			val x = edge + minOf(Ui.dpf(context, 14f), width / 16f * zoom)
-			if (x < r || x > width - r) continue
-			val items = (annots[p] ?: emptyList()).filter { !it.hidden && !it.isReply && it.type != com.artifex.mupdf.fitz.PDFAnnotation.TYPE_POPUP }.map { MarkerItem(annot=it) } +
-				(links[p] ?: emptyList()).filter { it.uri != null || it.page >= 0 }.map { MarkerItem(link=it) }
-			val cells = items.groupBy {
-				val y = psy(p, it.annot?.obj?.takeIf { o -> o.kind == Obj.CALLOUT && o.hasTip }?.tipY ?: it.rect.centerY())
+			val top = sy(pr[p * 4 + 1]) + r
+			val bottom = sy(pr[p * 4 + 3]) - r
+			val left = sx(pr[p * 4])
+			val x = sx(pr[p * 4 + 2]) - r
+			if (bottom < top || x < left + r || x < 0f || x > width || bottom < 0f || top > height) continue
+			val cells = (annots[p] ?: emptyList()).filter { !it.hidden && !it.isReply && it.type != com.artifex.mupdf.fitz.PDFAnnotation.TYPE_POPUP }.groupBy {
+				val y = psy(p, it.obj?.takeIf { o -> o.kind == Obj.CALLOUT && o.hasTip }?.tipY ?: it.rect.centerY())
 				((y.coerceIn(top, bottom) - top) / step).toInt()
 			}
-			for ((cell, list) in cells) result.add(MarginMarker(p, list, x, minOf(bottom, top + cell * step)))
+			for ((cell, list) in cells) {
+				val y = minOf(bottom, top + cell * step)
+				// Anchor to the page, not the visible viewport (no drifting while scrolling).
+				if (y >= -r && y <= height + r) result.add(MarginMarker(p, list, x, y))
+			}
 		}
 		return result
 	}
@@ -1073,12 +1047,11 @@ class PageScrollView(ctx: Context) : View(ctx) {
 	private fun drawAnnotationMarkers(canvas: Canvas, a: Int, b: Int) {
 		val r = Ui.dpf(context, 9f)
 		for (m in annotationMarkers(a, b)) {
-			marginPaint.color = Color.WHITE
+			marginPaint.color = 0xDFFFFFFF.toInt()
 			canvas.drawCircle(m.x, m.y, r + Ui.dpf(context, 1.5f), marginPaint)
-			marginPaint.color = (m.items.first().annot?.color ?: Ui.ACCENT) or 0xFF000000.toInt()
-			val an = m.items.first().annot
+			marginPaint.color = m.items.first().color or 0xFF000000.toInt()
+			val an = m.items.first()
 			val res = when {
-				an == null -> R.drawable.ic_link
 				an.isCallout -> R.drawable.ic_callout
 				an.isPicture -> R.drawable.ic_image
 				an.type == com.artifex.mupdf.fitz.PDFAnnotation.TYPE_LINK -> R.drawable.ic_link
@@ -1108,9 +1081,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 		val (a, b) = visibleRange()
 		val m = annotationMarkers(a, b).minByOrNull { Math.hypot((it.x - x).toDouble(), (it.y - y).toDouble()) } ?: return false
 		if (Math.hypot((m.x - x).toDouble(), (m.y - y).toDouble()) > Ui.dpf(context, 12f)) return false
-		fun jump(item: MarkerItem) {
-			val an = item.annot
-			if (an == null) { item.link?.let { listener?.onLink(it) }; return }
+		fun jump(an: PdfEngine.Annot) {
 			val area = pageArea(m.page)
 			if (area != null) goToPage(m.page, ((an.rect.centerY() - area.top) / maxOf(1f, area.height()) - 0.2f).coerceIn(0f, 0.95f))
 			selectAnnotById(m.page, an.id)
@@ -2031,8 +2002,13 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				o.box.bottom = o.box.top + w * asp
 			}
 			10, 12 -> {
-				val pt = toPage(ev.x, ev.y) ?: return
-				if (pt.first == strokePage) { shape1x = pt.second; shape1y = pt.third }
+				if (dragging == 12 && placeKind == "callout" && strokePage in 0 until n) {
+					shape1x = cr[strokePage*4] + (offX + ev.x/zoom - pr[strokePage*4])/ps[strokePage]
+					shape1y = cr[strokePage*4+1] + (offY + ev.y/zoom - pr[strokePage*4+1])/ps[strokePage]
+				} else {
+					val pt = toPage(ev.x, ev.y) ?: return
+					if (pt.first == strokePage) { shape1x = pt.second; shape1y = pt.third }
+				}
 			}
 			11 -> {
 				val sa = selectedAnnot ?: return

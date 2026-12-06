@@ -84,7 +84,6 @@ class RichEdit(c: android.content.Context) : android.widget.EditText(c) {
 		onSel?.invoke()
 	}
 	private var bulletBusy = false
-	var onTyping: (() -> Unit)? = null
 	init {
 		addTextChangedListener(object : android.text.TextWatcher {
 			private var newline = -1
@@ -93,61 +92,30 @@ class RichEdit(c: android.content.Context) : android.widget.EditText(c) {
 				if (!bulletBusy && count == 1 && s?.getOrNull(start) == '\n') newline = start
 			}
 			override fun afterTextChanged(s: android.text.Editable?) {
-				if (bulletBusy || s == null) return
 				val i = newline; newline = -1
+				if (bulletBusy || s == null || i < 0 || i >= s.length) return
+				val start = s.toString().lastIndexOf('\n', i-1)+1
+				val line = s.subSequence(start,i).toString()
+				val prefix = Regex("^ *• ").find(line)?.value ?: return
 				bulletBusy = true
 				try {
-					if (i in 0 until s.length) {
-						val start = s.toString().lastIndexOf('\n', i-1)+1
-						val line = s.subSequence(start,i).toString()
-						val len = BulletLayout.prefixLength(line)
-						if (len>0) {
-							if (line.substring(len).isBlank()) { s.delete(start,i+1); setSelection(start) }
-							else { s.insert(i+1,line.substring(0,len)); setSelection(i+1+len) }
-						}
-					}
-					BulletLayout.apply(s,paint)
+					if (line.removePrefix(prefix).isBlank()) { s.delete(start,i+1); setSelection(start) }
+					else { s.insert(i+1,prefix); setSelection(i+1+prefix.length) }
 				} finally { bulletBusy=false }
-				if (hasFocus()) onTyping?.invoke()
 			}
 		})
 	}
+	private fun lineStart() = text.toString().lastIndexOf('\n', (selectionStart-1).coerceAtLeast(-1))+1
+	fun toggleBullet() {
+		val i=lineStart(); val prefix=Regex("^ *• ").find(text.substring(i))?.value
+		if (prefix == null) text.insert(i,"• ") else text.delete(i,i+prefix.length)
+	}
+	fun indentBullet(inward: Boolean) {
+		val i=lineStart()
+		if (inward) text.insert(i,"  ")
+		else { val n=text.substring(i).takeWhile { it==' ' }.length.coerceAtMost(2); if (n>0) text.delete(i,i+n) }
+	}
 
-	/** Operate on every selected paragraph, from the bottom up to keep prior offsets stable. */
-	private fun editLines(op: (String) -> Pair<Int,String>) {
-		val source = text.toString()
-		val a = minOf(selectionStart,selectionEnd).coerceIn(0,source.length)
-		val b = maxOf(selectionStart,selectionEnd).coerceIn(a,source.length)
-		var lineStart = source.lastIndexOf('\n',a-1)+1
-		val last = if (b>a && source.getOrNull(b-1)=='\n') b-1 else b
-		val starts = ArrayList<Int>()
-		while (lineStart <= last) {
-			starts.add(lineStart)
-			val next = source.indexOf('\n',lineStart)
-			if (next < 0) break
-			lineStart=next+1
-		}
-		var newA=a; var newB=b
-		bulletBusy = true
-		try {
-			for (start in starts.asReversed()) {
-				val end=source.indexOf('\n',start).let { if(it<0) source.length else it }
-				val (remove,add)=op(source.substring(start,end))
-				text.replace(start,start+remove,add)
-				fun adjust(pos:Int) = if(pos<start) pos else if(pos<=start+remove) start+add.length else pos+add.length-remove
-				newA=adjust(newA);newB=adjust(newB)
-			}
-			BulletLayout.apply(text,paint)
-			setSelection(newA.coerceIn(0,text.length),newB.coerceIn(0,text.length))
-		} finally { bulletBusy=false }
-	}
-	fun toggleBullet() = editLines { line ->
-		val len=BulletLayout.prefixLength(line)
-		if (len>0) Pair(len,"") else Pair(0,"• ")
-	}
-	fun indentBullet(inward: Boolean) = editLines { line ->
-		if (inward) Pair(0,"  ") else Pair(line.takeWhile { it==' ' }.length.coerceAtMost(2),"")
-	}
 }
 
 /** Independent non-destructive crop rectangle in original normalized page coordinates. */

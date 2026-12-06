@@ -10,7 +10,7 @@ android {
 		minSdk 22
 		targetSdk 34
 		versionCode 12
-		versionName '1.0'
+		versionName '1.0.1'
 	}
 	signingConfigs {
 		// The same fixed debug key every build, so updates install over the old app and keep its data.

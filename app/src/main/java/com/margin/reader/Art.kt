@@ -116,7 +116,6 @@ class TextStyle(
 			val span: Any = when (s.type) { 'c' -> ColSpan(s.v); 'b' -> BoldSpan(s.v == 1); 'i' -> ItalSpan(s.v == 1); else -> PtSpan(s.v, k) }
 			sp.setSpan(span, a, b, Spanned.SPAN_EXCLUSIVE_INCLUSIVE)
 		}
-		BulletLayout.apply(sp, android.graphics.Paint().apply { textSize = pt*k; typeface = Art.family(font) })
 		return sp
 	}
 
@@ -235,27 +234,25 @@ class Obj(
 	var backgroundColor: Int = Color.WHITE,
 	var opacity: Int = 100,
 	var border: Boolean = true,
-	var borderColor: Int = 0,
-	var borderW: Int = -1,
 ) {
 	val hasTip: Boolean get() = !tipX.isNaN()
 	val isText: Boolean get() = kind == CALLOUT || kind == TEXTBOX || kind == TYPEWRITER
 
 	fun copy() = Obj(kind, RectF(box), tipX, tipY, color, style.copy(), solid, design, group, label, text, pics, tipStyle, src,
-		lineKind, cx, cy, dashed, lineW, head, tag, tagColor, mode, anchors.toList(), locked, backgroundColor, opacity, border, borderColor, borderW)
+		lineKind, cx, cy, dashed, lineW, head, tag, tagColor, mode, anchors.toList(), locked, backgroundColor, opacity, border)
 
 	/** Bubbles draw a tail to the point instead of a line. */
 	val bubbly: Boolean get() = kind == CALLOUT && design in 4..8
 
 	fun json(): String = JSONObject()
-		.put("v", 5).put("k", kind)
+		.put("v", 4).put("k", kind)
 		.put("bx", box.left.toDouble()).put("by", box.top.toDouble()).put("bw", box.width().toDouble()).put("bh", box.height().toDouble())
 		.put("t", if (hasTip) 1 else 0).put("tx", if (hasTip) tipX.toDouble() else 0.0).put("ty", if (hasTip) tipY.toDouble() else 0.0)
 		.put("c", color).put("st", style.json()).put("so", if (solid) 1 else 0).put("d", design).put("g", group)
 		.put("ts", tipStyle).put("src", src)
 		.put("lk", lineKind).put("cx", if (cx.isNaN()) -99999.0 else cx.toDouble()).put("cy", if (cy.isNaN()) -99999.0 else cy.toDouble())
 		.put("da", if (dashed) 1 else 0).put("lw", lineW).put("hd", head).put("tg", tag).put("tc", tagColor)
-		.put("l", label).put("mode", mode).put("anchors", org.json.JSONArray().apply { anchors.forEach { (x,y) -> put(org.json.JSONArray().put(x.toDouble()).put(y.toDouble())) } }).put("locked", locked).put("bg", backgroundColor).put("opacity", opacity).put("border", border).put("bc",borderColor).put("bwStyle",borderW)
+		.put("l", label).put("mode", mode).put("anchors", org.json.JSONArray().apply { anchors.forEach { (x,y) -> put(org.json.JSONArray().put(x.toDouble()).put(y.toDouble())) } }).put("locked", locked).put("bg", backgroundColor).put("opacity", opacity).put("border", border)
 		.toString().let { Art.ascii(it) }
 
 	companion object {
@@ -292,8 +289,6 @@ class Obj(
 					backgroundColor = o.optInt("bg", Color.WHITE)
 					opacity = o.optInt("opacity", 100).coerceIn(0,100)
 					border = o.optBoolean("border", true)
-					borderColor = o.optInt("bc",0)
-					borderW = o.optInt("bwStyle",-1).coerceIn(-1,2)
 				}
 			}
 		} catch (_: Throwable) { null }
@@ -708,7 +703,7 @@ object Art {
 					}
 					11 -> { // Clean card: new design ID; all previous IDs retain their appearance.
 						if (o.solid) { fill.color = (o.backgroundColor and 0x00FFFFFF) or ((o.opacity * 255 / 100) shl 24); c.drawRoundRect(b, 4f, 4f, fill) }
-						stroke.color = if (o.borderColor != 0) o.borderColor else light(o.color, 0.45f); stroke.strokeWidth = LINE_W[(if(o.borderW < 0) o.lineW else o.borderW).coerceIn(0,2)]
+						stroke.color = light(o.color, 0.45f); stroke.strokeWidth = LINE_W[o.lineW.coerceIn(0,2)]
 						if (o.border) c.drawRoundRect(b, 4f, 4f, stroke)
 						fill.color = o.color
 						c.drawRoundRect(RectF(b.left + 1f, b.top + 3f, b.left + 3f, maxOf(b.top + 3f, b.bottom - 3f)), 1f, 1f, fill)
