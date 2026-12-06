@@ -500,7 +500,7 @@ object Store {
 		items.filter { CALLOUT_UI_ENABLED || it != "callout" }
 
 	/** Everything that can be in the bottom bar (More is always last and is not listed). */
-	val BAR_ITEMS = visibleItems(listOf("contents", "highlighter", "pen", "note", "notebook", "callout", "textbox", "typewriter", "picture", "stamp", "file", "capture", "goto", "search", "undo", "gesture", "mask"))
+	val BAR_ITEMS = visibleItems(listOf("contents", "highlighter", "pen", "note", "notebook", "callout", "textbox", "typewriter", "picture", "stamp", "file", "capture", "goto", "search", "undo", "gesture"))
 	val BAR_DEFAULT = listOf("contents", "highlighter", "pen", "note", "notebook")
 
 	/** Long-press on selected text (the colours always come first). */

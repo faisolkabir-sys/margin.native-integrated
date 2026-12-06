@@ -1883,11 +1883,9 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				if (tp == null) { needText(pt.first); return false }
 				val i = charAt(tp, pt.second, if (tool == Tool.SELECT) pt.third - 4f else pt.third, if (tool == Tool.SELECT) 22f else 12f)
 				if (i < 0) {
-					// Beside the text: a line down the margin highlights the lines next to it.
-					if (tool == Tool.SELECT || !marginHighlight || selectedAnnot != null) return false
-					mPage = pt.first; mX = pt.second; mY0 = pt.third; mY1 = pt.third
-					dragging = 14
-					return true
+					// Blank space is reserved for the normal page pan/scroll gesture.
+					// Text selection/highlighting only captures a gesture that starts on text.
+					return false
 				}
 				selectedAnnot = null
 				selection = Sel(pt.first, i, i)
@@ -2138,6 +2136,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 			}
 			MotionEvent.ACTION_POINTER_DOWN -> {
 				multiTouch = true
+				parent?.requestDisallowInterceptTouchEvent(false)
 				// A second finger: stop drawing or highlighting and zoom/scroll instead.
 				if (dragging in 3..5 || dragging == 10 || dragging == 12 || dragging == 14) {
 					if (dragging == 3) selection = null
@@ -2157,6 +2156,7 @@ class PageScrollView(ctx: Context) : View(ctx) {
 				if (dragging != 0) {
 					if (ev.actionMasked == MotionEvent.ACTION_CANCEL) { dragging = 0; stroke.clear(); erasePath.clear(); erasing.clear(); selection = null; dragShot?.recycle(); dragShot = null; editObj = null; magnifier?.dismiss(); invalidate(); listener?.onSelectionChanged() }
 					else ownUp()
+					parent?.requestDisallowInterceptTouchEvent(false)
 					return true
 				}
 				if (scroller.isFinished) { removeCallbacks(settle); postDelayed(settle, 140) }
