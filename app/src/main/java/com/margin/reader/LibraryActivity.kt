@@ -7,7 +7,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -255,7 +254,7 @@ class LibraryActivity : Activity() {
 		val values = listOf(
 			Triple("Documents", books.size.toString(), "▤"),
 			Triple("Folders", folderNames.distinct().size.toString(), "▣"),
-			Triple("Annotations", books.sumBy { it.notes }.toString(), "✎")
+			Triple("Notes", books.sumBy { it.notes }.toString(), "✎")
 		)
 		for ((index, value) in values.withIndex()) {
 			val card = LinearLayout(this).apply {
@@ -344,12 +343,12 @@ class LibraryActivity : Activity() {
 		val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
 		controls.addView(Ui.text(this, list.size.toString() + (if (list.size == 1) " document" else " documents"), 12.5f, Ui.MUTED),
 			Ui.lp(0, Ui.WRAP, 1f))
-		val sortButton = Ui.text(this, if (sortByName) "Name A–Z" else "Recent first", 11.5f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
+		val sortButton = Ui.text(this, if (sortByName) "Name A–Z" else if (tab == T_RECENT || tab == T_FAV) "Recent first" else "Default order", 11.5f, Ui.ACCENT, Ui.SANS_MEDIUM).apply {
 			setPadding(Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 8f), Ui.dp(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 8f))
 			background = Ui.ripple(Ui.round(Ui.PANEL, Ui.dpf(this@LibraryActivity, 9f), Ui.dp(this@LibraryActivity, 1f), Ui.LINE), Ui.dpf(this@LibraryActivity, 9f))
 			setOnClickListener {
 				val menu = PopupMenu(this@LibraryActivity, this)
-				menu.menu.add("Recently opened")
+				menu.menu.add("Default order")
 				menu.menu.add("Name A–Z")
 				menu.setOnMenuItemClickListener { item ->
 					sortByName = item.title.toString().startsWith("Name")
